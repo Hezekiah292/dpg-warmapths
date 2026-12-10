@@ -23,16 +23,17 @@ PERSON_PROFILE = Tool("everyinfra", "/linkedin/person_profile", 0.000778)
 YOUTUBE = Tool("litescrape", "/youtube/search", 0.00015)
 PAGE = Tool("litescrape", "/web/fetch", 0.00015)
 PAGE_2 = Tool("dataforseo", "/onpage/content-parsing", 0.00015)   # page reads when PAGE is refused
-INDUSTRY_SITES = ["pubmed.ncbi.nlm.nih.gov", "pmc.ncbi.nlm.nih.gov", "patents.google.com",
-                  "clinicaltrials.gov", "biospace.com", "fiercebiotech.com", "endpoints.news",
-                  "statnews.com", "podcasts.apple.com", "open.spotify.com", "excedr.com",
-                  "fortune.com", "geekwire.com", "techcrunch.com", "thenextweb.com"]
+# Step 7 site searches: press releases, podcasts and conference speaker pages, where a buyer's
+# decision makers appear with the people they work with. A run gives its own list with --sites
+# (the client's industry press).
+INDUSTRY_SITES = ["prnewswire.com", "businesswire.com", "globenewswire.com", "podcasts.apple.com",
+                  "open.spotify.com", "sessionize.com"]
 
-# The only tools that continue by default when their call-type stop trips (user, 9 Dec).
-# Google is never stopped (user, 9 Dec).
-CONTINUE_BY_DEFAULT = {tool_id(PAGE), tool_id(SALES_NAVIGATOR), tool_id(AI_OVERVIEW),
-                       tool_id(DUCKDUCKGO), tool_id(PROFILE), tool_id(PAGE_2),
-                       tool_id(GOOGLE)}
+# Every tool continues by default when its call-type stop trips: the stop is logged, its count
+# goes back to 0 and the tool goes on. No tool stays stopped for the rest of a run (user, 10 Dec:
+# the run restarts its own tools).
+CONTINUE_BY_DEFAULT = {tool_id(t) for t in (PROFILE, HARVEST, GOOGLE, AI_OVERVIEW, AI_MODE, DUCKDUCKGO,
+                                            APOLLO, SALES_NAVIGATOR, PERSON_PROFILE, YOUTUBE, PAGE, PAGE_2)}
 
 LINKED_STOP = 30         # 30 linked per investor stops link-finding for that investor
 FEW_WARM_PATHS = 9       # investors with 9 or fewer warm paths get the other sources
@@ -71,7 +72,7 @@ def together(finds):
 
 class Engine:
     def __init__(self, client, store, index, tasks, log, sleep=time.sleep,
-                 between_steps=lambda: None, say=lambda line: None):
+                 between_steps=lambda: None, say=lambda line: None, sites=None):
         self.client, self.store, self.index, self.tasks = client, store, index, tasks
         self.log, self.sleep = log, sleep
         self.between_steps = between_steps       # where a mid-run code change may be applied
@@ -84,6 +85,7 @@ class Engine:
         self.lock = threading.Lock()
         self.say = say
         self.agents = agents.AGENTS              # the agents one investor's step is split over
+        self.sites = list(INDUSTRY_SITES if sites is None else sites)    # step 7 site searches
 
     def run(self, rows):
         """Steps 2-8, every investor at once; returns the approved people of every investor
@@ -174,8 +176,8 @@ class Engine:
 
     def call(self, inv, tool, tool_input, source=True):
         """One call; None when it was not made (logged with the reason). A rate-limited source
-        call (steps 2, 3, 7) waits the seconds Monid names and is sent again, until the bell.
-        A rate-limited link call (step 6) is not: the person goes on to the next tool."""
+        call (steps 2, 3, 7) waits and is sent again, until the bell. A rate-limited link call
+        (step 6) waits and is sent again up to 3 times, then the person goes on to the next tool."""
         tries = limited = 0
         while True:
             try:
@@ -185,14 +187,14 @@ class Engine:
                 # seconds, or PAGE_WAIT when Monid names none) and is sent again; after 3 waits
                 # it goes to the other tool where there is one, else it keeps waiting, until
                 # the bell (at most RATE_LIMIT_MAX waits).
-                again = source
                 wait = max(1, limit.wait if limit.wait is not None else PAGE_WAIT)
-                keep_on = limited < RATE_LIMIT_TRIES or (not switch_to(tool, tool_input) and limited < RATE_LIMIT_MAX)
-                if again and keep_on and self.client.now() + wait < self.client.bell:
+                keep_on = limited < RATE_LIMIT_TRIES or (
+                    source and not switch_to(tool, tool_input) and limited < RATE_LIMIT_MAX)
+                if keep_on and self.client.now() + wait < self.client.bell:
                     limited += 1                                   # at most 3 waits for one call
                     self.sleep(wait)
                     continue
-                other = again and limited >= RATE_LIMIT_TRIES and switch_to(tool, tool_input)
+                other = source and limited >= RATE_LIMIT_TRIES and switch_to(tool, tool_input)
                 if other:                                          # still rate limited: the other tool
                     self.log("tool switched", investor=inv["name"], tool=tool.endpoint,
                              to=other[0].endpoint, why=str(limit))
@@ -200,12 +202,13 @@ class Engine:
                 self.log("call not made", investor=inv["name"], tool=tool.endpoint, why=str(limit))
                 return None
             except NoCall as why:
-                # Tried again or switched only on a 503, or on a 5xx that carries Monid's own
-                # error code. A 4xx never is. (A 502 or 504 is no refusal: sent, no run id.)
+                # Tried again, then switched, on a refusal while busy: any 5xx, a 408 or a 425.
+                # Any other 4xx never is. (A 502 or 504 with no Monid code is no refusal: sent,
+                # no run id.)
                 if str(why) == "the same call gave no reply" and tries < SAME_CALL_TRIES:
                     tries += 1                                     # its twin got no reply: put it back
                     continue
-                busy = isinstance(why, Refused) and (why.status == 503 or (why.status >= 500 and bool(why.code)))
+                busy = isinstance(why, Refused) and (why.status in (408, 425) or why.status >= 500)
                 if busy and tries < REFUSED_TRIES and self.client.now() + 5 * (tries + 1) < self.client.bell:
                     tries += 1                                     # refused while busy: try again
                     self.sleep(5 * tries)
@@ -393,15 +396,14 @@ class Engine:
         return new
 
     def approve_by_default(self, inv, listed):
-        """Default (user, 9 Dec): every name list is approved and the wealth and fame
-        exclusions are "none". The list is still printed and logged."""
+        """Default (user, 9 Dec): every name list is approved. The list is still printed and
+        logged."""
         if listed:
             lines = ["Names for %s:" % inv["name"]]
             lines += ["%3d. %s, for %s (%s)" % (i, p["name"], p["investor"], p["type"])
                       for i, p in enumerate(listed, 1)]
-            self.say("\n".join(lines + ["Approved by default; wealth and fame exclusions: none."]))
-            self.log("names approved by default; wealth and fame exclusions: none",
-                     investor=inv["name"], names=[p["name"] for p in listed])
+            self.say("\n".join(lines + ["Approved by default."]))
+            self.log("names approved by default", investor=inv["name"], names=[p["name"] for p in listed])
         inv["people"] += listed
         with self.lock:
             self.approved += len(listed)
@@ -554,7 +556,7 @@ class Engine:
             calls += [(GOOGLE, {"body": {"query": q}}), (AI_OVERVIEW, {"body": {"prompt": q}}),
                       (AI_MODE, {"queryParams": {"q": q}}),
                       (DUCKDUCKGO, {"queryParams": {"q": q, "m": 20}})]
-        for site in INDUSTRY_SITES:
+        for site in self.sites:
             q = "site:%s %s" % (site, name)
             calls += [(DUCKDUCKGO, {"queryParams": {"q": q, "m": 20}}),
                       (GOOGLE, {"body": {"query": q}}), (AI_OVERVIEW, {"body": {"prompt": q}})]
@@ -574,7 +576,7 @@ class Engine:
         asked for and their current warm paths, for missed people and for LinkedIn links. A
         missed person goes through facts() with whatever fields the verdict carries and joins
         its investor, approved by default, unless the investor has that name already. Step 8b
-        makes no call (user, 9 Dec: as in the Hyviva run): links come only from the raw files,
+        makes no call (user, 9 Dec: as in an earlier client run): links come only from the raw files,
         as the agents quote them. A quoted link for a row without a link is a candidate for
         the final A-Z check, which verifies it; a name with no quoted link gets no link
         search and goes to Extras. Returns all the people."""
@@ -642,7 +644,7 @@ class Engine:
                  name=p["name"], links=p["candidate_links"])
 
 
-REFUSED_TRIES = 3        # a call refused with a 503 or Monid's own 5xx code is sent again up to 3 times
+REFUSED_TRIES = 5        # a call refused while busy (5xx, 408, 425) is sent again up to 5 times
 RATE_LIMIT_TRIES = 3     # a rate-limited call waits and is sent again up to 3 times
 PAGE_WAIT = 5            # seconds a rate-limited source call waits when Monid names none
 RATE_LIMIT_MAX = 200     # a rate-limited source call with no other tool waits at most this often

@@ -1,10 +1,12 @@
 """Agent tasks: the engine writes batch files under <out>/agent_tasks/<step>/, pauses, and
-continues when every batch has its verdict file. The agents are started outside the engine;
-a stalled one is replaced (see AgentTasks)."""
+continues when every batch has its verdict file. The agents are started by launcher.Launcher
+(the on_written hook), or elsewhere with --agents-outside; a stalled one is replaced (see
+AgentTasks)."""
 import hashlib
 import json
 import os
 import time
+import urllib.parse
 
 from .links import LINK, canonical_of, links_in
 from .names import norm
@@ -74,7 +76,8 @@ DEEP_SEARCH = (
     "exact quote (at most 300 characters) and the file. At the moment you find the name, also "
     "find that person's linkedin.com/in/ link in the file and quote it (link, link_quote). "
     "Never the investor, "
-    "journalists/interviewers, portfolio founders with no tie, guesses. (b) LINKEDIN LINKS for "
+    "journalists/interviewers, people whose only tie is selling to or pitching the company, guesses. "
+    "(b) LINKEDIN LINKS for "
     "warm paths without a link and for missed people: a linkedin.com/in/ URL in the file that "
     "clearly belongs to that person (name fields match, recommendation givenBy/link, or search "
     "result title = name AND right company/context). Quote and file. Never a namesake; skip if "
@@ -95,7 +98,8 @@ AZ_CHECK = (
     "the raw files (reply_files; every saved reply of the run is in raw_folder): 1. TRUE only "
     "if the person is a real, living, contactable individual (not an organisation, "
     "historical/deceased figure, journalist who merely wrote about the investor, someone merely "
-    "tagged/thanked, portfolio founder whose only tie is the investment) AND a raw file shows a "
+    "tagged/thanked, a salesperson or vendor whose only tie is selling to or pitching the company) "
+    "AND a raw file shows a "
     "concrete tie (co-founder, colleague at the same firm/company with overlapping time, "
     "co-author/co-inventor on the same work, board colleague, wrote/received a recommendation, "
     "family/close personal relationship stated, gave the investor an award); else FALSE with "
@@ -316,8 +320,9 @@ def az_verdict(v, item):
     link_file = az_file(v.get("link_file"), item)
     if not link_file or not link_verbatim(v.get("link"), link_file) or not verbatim(v.get("link_quote"), link_file):
         return False
-    quote = flat(norm(v["link_quote"]))
-    return slug_of(v["link"]) in quote or any(
+    quote = flat(norm(urllib.parse.unquote(v["link_quote"])))
+    slug = norm(urllib.parse.unquote(slug_of(v["link"])))    # an accented slug matches as written or encoded
+    return slug in quote or any(
         flat(norm(item[k])) in quote for k in ("name", "name_as_found") if item.get(k))
 
 
@@ -375,12 +380,14 @@ class AgentTasks:
     verdict is kept per item under <out>/agent_verdicts/<step>/, so after a restart only the
     items that are new or changed are asked again.
 
-    How a replacement agent is started: the engine starts no agent. It (1) writes the new task
+    How a replacement agent is started: AgentTasks itself starts no agent. It (1) writes the new task
     file batch_NN_X_rK.json next to the stalled one, in the same form (step, instructions,
     items) plus "replaces" and "replacement"; (2) prints and logs "agent stalled, replaced"
     with that file's path; (3) calls `on_written(step, folder)` again, when one is given.
-    Whoever starts the agents (the leader's session) starts one fresh agent for every task
-    file in <out>/agent_tasks/<step>/ that has no <task>.verdict.json yet."""
+    The launcher (launcher.Launcher, the usual on_written) starts one fresh agent for every
+    task file in <out>/agent_tasks/<step>/ that has no complete <task>.verdict.json yet. While
+    the launcher says a batch's task file is waiting for its agent or its agent is running
+    (on_written.busy), the batch is not stalled."""
 
     def __init__(self, out, say, sleep=time.sleep, on_written=None, now=time.time, log=None):
         self.folder = os.path.join(out, "agent_tasks")
@@ -460,6 +467,10 @@ class AgentTasks:
         size = sum(os.path.getsize(path) + 1 for path in batch["paths"] if os.path.exists(path))
         if size > batch["size"]:
             batch["size"], batch["since"] = size, self.now()
+        busy = getattr(self.on_written, "busy", None)
+        if busy and busy(batch["paths"][-1][:-len(".verdict.json")] + ".json"):
+            batch["since"] = self.now()           # waiting for its agent, or its agent is working
+            return False
         return self.now() - batch["since"] >= STALL_SECONDS
 
     def replace(self, batch, left):

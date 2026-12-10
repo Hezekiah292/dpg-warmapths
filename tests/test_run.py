@@ -26,6 +26,10 @@ REVIEW = {"Paul Kudlow": ("delete", "the investor"), "Omega Funds": ("delete", "
           "RS McIntyre": "Roger S. McIntyre"}
 SEARCHES = {"Paul Kudlow": ["Paul Kudlow TrendMD", '"Paul Kudlow" co-founded']}
 TORONTO = {"experience": [{"companyName": "University of Toronto"}]}
+TEST_SITES = ["pubmed.ncbi.nlm.nih.gov", "pmc.ncbi.nlm.nih.gov", "patents.google.com",      # 15 sites the tests
+              "clinicaltrials.gov", "biospace.com", "fiercebiotech.com", "endpoints.news",  # were written for
+              "statnews.com", "podcasts.apple.com", "open.spotify.com", "excedr.com",
+              "fortune.com", "geekwire.com", "techcrunch.com", "thenextweb.com"]
 
 
 def anyapi_profile(first="Paul", last="Kudlow"):
@@ -108,8 +112,15 @@ class Run(unittest.TestCase):
         more.setdefault("sleep", sleep)
         more.setdefault("fingerprint", lambda: "same code")
         more.setdefault("say", self.said.append)
-        return cli.run(self.investors, budget, bell, self.out, self.calls, ask=self.ask, monid=fake, now=now,
-                       old_calls=self.old, agents_hook=self.agents, **more)
+        more.pop("restart", None)                            # no question is asked: no restart either
+        more.setdefault("sites", TEST_SITES)
+        said_before = len(self.said)
+        try:
+            return cli.run(self.investors, budget, bell, self.out, self.calls, monid=fake, now=now,
+                           agents_hook=self.agents, **more)
+        finally:                                             # the start and end lines, said not asked
+            self.ask.asked[:] = [line for line in self.said[said_before:]
+                                 if "No question is asked" in line or "warm paths and" in line]
 
     def table(self, path, name):
         """One sheet's rows, each a dict by column."""
@@ -138,6 +149,8 @@ class Run(unittest.TestCase):
             return [json.loads(line) for line in f]
 
     def asked(self, word):
+        """The start line ("Sign?") or the end line ("final file") the run said; nothing is asked."""
+        word = {"Sign?": "No question is asked", "final file": "warm paths and"}.get(word, word)
         return [q for q in self.ask.asked if word in q]
 
     # ---- the whole run -------------------------------------------------------------------
@@ -175,11 +188,14 @@ class Run(unittest.TestCase):
         self.assertEqual((jane["linkedin_status"], jane["rank"]), ("none", 1))
         self.assertIn("link removed by the deep check: check 2: the link is a namesake's", jane["flags"])
 
-    def test_the_user_is_asked_only_for_spend_and_at_the_final_gate(self):
-        self.run_engine(FakeMonid(routes()))
-        self.assertEqual([next(k for k in ("Sign?", "final file") if k in q) for q in self.ask.asked],
-                         ["Sign?", "final file"])
-        self.assertIn("Budget $10.00 is the cap", self.ask.asked[0])
+    def test_no_question_is_ever_asked_and_the_file_is_written(self):
+        path = self.run_engine(FakeMonid(routes()))
+        self.assertTrue(os.path.exists(path))
+        start = self.ask.asked[0]
+        self.assertIn("Budget $10.00 is the cap", start)
+        self.assertIn("No question is asked", start)
+        self.assertNotIn("run", [p for p in cli.run.__code__.co_varnames if p == "ask"])
+        self.assertNotIn("ask", cli.run.__code__.co_varnames[:cli.run.__code__.co_argcount])
 
     def test_step_2_inputs(self):
         fake = FakeMonid(routes())
@@ -227,15 +243,6 @@ class Run(unittest.TestCase):
         self.assertIn("Refused: Dr. Bad Row (name has a title or extra characters)", self.said)
         self.assertFalse(any("badrow" in json.dumps(i) for _, i in fake.sent))
         self.assertIn("1 investors, 1 refused", self.ask.asked[0])
-
-    def test_nothing_is_called_until_the_budget_is_signed(self):
-        fake = FakeMonid(routes())
-        self.assertIsNone(self.run_engine(fake, ask=answers(**dict(YES, **{"Sign?": "no"}))))
-        self.assertEqual(fake.sent, [])
-
-    def test_final_gate_no_means_no_file(self):
-        self.assertIsNone(self.run_engine(FakeMonid(routes()), ask=answers(**dict(YES, **{"final file": "no"}))))
-        self.assertFalse(os.path.exists(os.path.join(self.out, "warm_paths.xlsx")))
 
     # ---- every investor on its own -------------------------------------------------------
 
@@ -380,7 +387,7 @@ class Run(unittest.TestCase):
             investor = names.splitlines()[0][len("Names for "):-1]
             self.assertIn(investor, ("Paul Kudlow", "Bob Stone"))
             self.assertTrue(all(", for %s (" % investor in line for line in names.splitlines()[1:-1]))
-            self.assertEqual(names.splitlines()[-1], "Approved by default; wealth and fame exclusions: none.")
+            self.assertEqual(names.splitlines()[-1], "Approved by default.")
 
 
     def test_a_recommendations_own_link_is_kept_as_is_with_no_review_and_never_paid_for(self):
@@ -433,8 +440,8 @@ class Run(unittest.TestCase):
         first = self.names_said()[0]
         for name in ("Marc Chodorow", "Jane Doe", "Roger S. McIntyre"):
             self.assertIn("%s, for Paul Kudlow (" % name, first)
-        self.assertTrue(first.endswith("Approved by default; wealth and fame exclusions: none."))
-        logged = [e for e in self.log() if e["event"] == "names approved by default; wealth and fame exclusions: none"]
+        self.assertTrue(first.endswith("Approved by default."))
+        logged = [e for e in self.log() if e["event"] == "names approved by default"]
         self.assertEqual((logged[0]["investor"], logged[0]["names"]),
                          ("Paul Kudlow", ["Marc Chodorow", "Roger S. McIntyre", "Jane Doe"]))
         self.assertEqual(len(logged), 2)                     # after step 4 and after step 8
@@ -494,12 +501,13 @@ class Run(unittest.TestCase):
         self.run_engine(fake)
         self.assertEqual([e for e, i in fake.sent if "Jane" in json.dumps(i) or "jane" in json.dumps(i)], [HARVEST, PERSON])
 
-    def test_step_6_on_a_rate_limit_the_person_moves_on_to_the_next_tool(self):
+    def test_step_6_on_a_rate_limit_waits_3_times_then_moves_on_to_the_next_tool(self):
         on_next_tool = routes() + [(SALES_NAV, "Jane Doe", found_profile("Jane", "Doe", "University of Toronto", "jane-doe-7"))]
         fake = FakeMonid(on_next_tool, rate_limited=[(HARVEST, '"firstName": "Jane"')])
         rows = {r[2]: r[3] for r in self.sheet(self.run_engine(fake))}
         self.assertEqual(rows["Jane Doe"], "https://www.linkedin.com/in/jane-doe-7")
-        self.assertEqual([e for e, i in fake.sent if "Jane" in json.dumps(i)], [HARVEST, SALES_NAV])
+        self.assertEqual([e for e, i in fake.sent if "Jane" in json.dumps(i)],
+                         [HARVEST] * (1 + engine_module.RATE_LIMIT_TRIES) + [SALES_NAV])
 
     def test_a_step_6_link_is_checked_with_everyinfra_person_profile(self):
         fake = FakeMonid(routes())
@@ -554,13 +562,21 @@ class Run(unittest.TestCase):
         fake = FakeMonid(routes())
         self.run_engine(fake)
         self.assertIn((YOUTUBE, {"queryParams": {"q": "Paul Kudlow TrendMD"}}), fake.sent)
-        for site in engine_module.INDUSTRY_SITES:
+        for site in TEST_SITES:
             q = "site:%s Paul Kudlow" % site
             self.assertIn((DDG, {"queryParams": {"q": q, "m": 20}}), fake.sent)
             self.assertIn((GOOGLE, {"body": {"query": q}}), fake.sent)
             self.assertIn((OVERVIEW, {"body": {"prompt": q}}), fake.sent)
-        self.assertEqual(len(engine_module.INDUSTRY_SITES), 15)
         self.assertFalse(any(e == AI_MODE and "site:" in json.dumps(i) for e, i in fake.sent))
+
+    def test_the_default_site_searches_are_business_press_not_biotech_or_startup_funding(self):
+        fake = FakeMonid(routes())
+        self.run_engine(fake, sites=None)
+        for site in engine_module.INDUSTRY_SITES:
+            self.assertIn((GOOGLE, {"body": {"query": "site:%s Paul Kudlow" % site}}), fake.sent)
+        for gone in ("pubmed", "biospace", "fiercebiotech", "techcrunch", "geekwire", "clinicaltrials"):
+            self.assertFalse(any(gone in site for site in engine_module.INDUSTRY_SITES))
+        self.assertIn("prnewswire.com", engine_module.INDUSTRY_SITES)
 
     def page_routes(self):
         return routes() + [
@@ -709,19 +725,6 @@ class Run(unittest.TestCase):
         self.assertIn("Spent $0.00 of $10.00", self.ask.asked[-1])
         self.assertNotIn("Saved replies: 0 in", self.ask.asked[0])
 
-    def test_replies_saved_by_the_8_dec_runs_are_reused(self):
-        os.mkdir(os.path.join(self.old, "replies"))
-        with open(os.path.join(self.old, "ledger.jsonl"), "w") as f:
-            f.write(json.dumps({"ev": "asked", "key": "k1", "tool": "anyapi:/linkedin.profile",
-                                "input": {"body": {"url": PAUL["linkedin"]}}}) + "\n")
-            f.write(json.dumps({"ev": "answered", "key": "k1", "reply": "replies/k1.r.json", "status": "COMPLETED"}) + "\n")
-        with open(os.path.join(self.old, "replies", "k1.r.json"), "w") as f:
-            json.dump({"status": "COMPLETED", "output": anyapi_profile()}, f)
-        fake = FakeMonid(routes())
-        self.assertEqual(len(self.sheet(self.run_engine(fake))), 4)
-        self.assertEqual(fake.count(PROFILE), 0)
-        self.assertIn("1 from the 8 Dec runs", self.ask.asked[0])
-
     def test_a_rate_limited_source_call_waits_what_monid_names_and_is_sent_again(self):
         fake = FakeMonid(routes(), limited_once=[(PROFILE, "paulkudlow", 5), (PROFILE, "paulkudlow", 7)])
         path = self.run_engine(fake)
@@ -749,22 +752,21 @@ class Run(unittest.TestCase):
         self.assertEqual([e for e, _ in fake.sent], [PROFILE])
         self.assertIn("Spent $1.00 of $1.00 (overspend of $5 or less: TRUE)", self.ask.asked[-1])
 
-    def test_a_call_type_stop_asks_nobody_only_the_default_tools_continue(self):
+    def test_a_call_type_stop_asks_nobody_and_every_tool_continues(self):
         papers = ["Paper %d" % n for n in range(25)]
         fake = FakeMonid([(PROFILE, "paulkudlow", anyapi_profile()),
                           (HARVEST, '"firstName": "Paul"', full_profile((), papers))])
         self.run_engine(fake)
-        self.assertEqual(len(self.ask.asked), 2)                                  # the budget and the final gate
+        self.assertEqual(len(self.ask.asked), 2)                                  # the start and end lines
         events = {(e["event"], e["tool"]) for e in self.log() if "call type" in e["event"]}
         self.assertEqual(events, {("call type stop approved by default", "mrscraper:/serp/google"),
-                                  ("call type stopped", "litescrape:/google/ai-mode"),
+                                  ("call type stop approved by default", "litescrape:/google/ai-mode"),
                                   ("call type stop approved by default", "litescrape:/duckduckgo/search"),
                                   ("call type stop approved by default", "anyapi:/google.ai_overview_preview")})
-        self.assertEqual(fake.count(OVERVIEW), 25 + 2 + 15)                       # count reset: every call goes out
-        self.assertEqual(fake.count(DDG), 25 + 2 + 15)
-        for stopped in (AI_MODE,):
-            self.assertLessEqual(fake.count(stopped), 25)                         # stays stopped: step 7 not sent
-        self.assertTrue(any(e["event"] == "call not made" and e["why"] == "call type stopped" for e in self.log()))
+        for tool in (OVERVIEW, DDG):
+            self.assertEqual(fake.count(tool), 25 + 2 + 15)                       # count reset: every call goes out
+        self.assertEqual(fake.count(AI_MODE), 25 + 2)                             # AI Mode too (no site searches)
+        self.assertFalse(any(e["event"] == "call not made" and e["why"] == "call type stopped" for e in self.log()))
 
     # ---- F: a code change during the run -------------------------------------------------
 
@@ -776,88 +778,10 @@ class Run(unittest.TestCase):
             return "code at start" if len(looks) < 3 else "changed code"
         return fingerprint
 
-    def test_a_mid_run_code_change_is_applied_only_after_the_user_types_approve(self):
-        restarts = []
-        ask = answers(**dict({"code changed": "Approve"}, **YES))
-        self.run_engine(FakeMonid(routes()), ask=ask, fingerprint=self.changing_code(),
-                        restart=lambda: restarts.append(1))
-        question = self.asked("code changed")[0]
-        self.assertEqual(len(restarts), 1)
-        for lost in ("Lost: the budget signature", "spend count ($0.00 spent", "names approved", "call-type stop counts",
-                     "no call is in flight", "every saved reply and agent verdict file is kept"):
-            self.assertIn(lost, question)
-
-    def test_an_approved_code_change_restarts_the_whole_run(self):
-        fake, asks, before = FakeMonid(routes(), charges={GOOGLE: 0.5}), [], []
-
-        def again():
-            asks.append(answers(**YES))
-            before.append(len(fake.sent))
-            raise SystemExit(self.run_engine(fake, ask=asks[-1]))     # as the real restart: the command anew
-        first = answers(**dict({"code changed": "Approve"}, **YES))
-        with self.assertRaises(SystemExit) as done:
-            self.run_engine(fake, ask=first, fingerprint=self.changing_code(), restart=again)
-        self.assertIn("restarts the whole run on the new code: the budget is signed again, the spend counts from $0 "
-                      "and the saved replies are reused", next(q for q in first.asked if "code changed" in q))
-        self.assertEqual(len([q for q in asks[0].asked if "Sign?" in q]), 1)      # the budget is signed again
-        sent = [json.dumps(c, sort_keys=True) for c in fake.sent]
-        self.assertEqual(len(sent), len(set(sent)))                               # saved replies reused: none paid twice
-        self.assertGreater(sum(1 for e, i in fake.sent[:before[0]] if e == GOOGLE), 0)   # spent before the restart
-        self.assertIn("Spent $%.2f of" % (sum(1 for e, i in fake.sent[before[0]:] if e == GOOGLE) * 0.5),
-                      asks[0].asked[-1])                                           # the spend counts from $0
-        self.assertEqual(len(self.sheet(done.exception.code)), 4)
-
-    def test_the_code_change_question_shows_the_other_investors_calls_in_flight(self):
-        self.write([PAUL, BOB])
-        fake, looks = SlowPaul(two_investors()), []
-
-        def ask(question):
-            if "code changed" in question:
-                fake.release.set()
-            return self.ask_all(question)
-        self.ask_all = answers(**dict({"code changed": "later"}, **YES))
-        self.run_engine(fake, ask=ask, restart=lambda: self.fail("restarted"),
-                        fingerprint=lambda: "changed code" if looks.append(1) or len(looks) > 1 else "code at start")
-        asked = [q for q in self.ask_all.asked if "code changed" in q]
-        self.assertEqual(len(asked), 1)                      # asked once, whoever looks
-        self.assertIn("Not lost: the 1 calls in flight (after the restart Monid is asked for each one's reply by "
-                      "its run id", asked[0])                # Paul's profile call, out while Bob is between steps
-
-    def test_what_would_be_lost_is_shown_again_when_it_changed_before_the_restart(self):
-        self.write([PAUL, BOB])
-        fake, looks, restarts = SlowPaul(two_investors(), charges={PROFILE: 0.5}), [], []
-
-        def ask(question):
-            if "code changed" in question and not fake.returned:
-                fake.release.set()                           # while the user answers, Paul's call returns
-                for _ in range(500):
-                    if os.path.exists(pauls_reply):
-                        break
-                    time.sleep(0.01)
-            return self.ask_all(question)
-        self.ask_all = answers(**dict({"code changed": "Approve"}, **YES))
-        pauls_reply = os.path.join(self.calls, call_key(engine_module.PROFILE, {"body": {"url": PAUL["linkedin"]}}) + ".json")
-        self.run_engine(fake, ask=ask, restart=lambda: restarts.append(self.ask_all.asked[-1]),
-                        fingerprint=lambda: "changed code" if looks.append(1) or len(looks) > 1 else "code at start")
-        asked = [q for q in self.ask_all.asked if "code changed" in q]
-        self.assertIn("($0.50 spent)", asked[0])             # Bob's profile call; Paul's is out
-        self.assertIn("the 1 calls in flight", asked[0])
-        self.assertGreater(len(asked), 1)                    # not restarted on what was shown before
-        self.assertIn("($1.00 spent)", asked[1])
-        self.assertEqual(len(restarts), 1)
-        self.assertEqual(restarts[0], asked[-1])             # restarted on the last thing shown, unchanged
-
-    def test_any_other_answer_keeps_the_code_frozen_and_is_asked_once(self):
-        restarts = []
-        ask = answers(**dict({"code changed": "approve it later"}, **YES))
-        path = self.run_engine(FakeMonid(routes()), ask=ask, fingerprint=self.changing_code(),
-                               restart=lambda: restarts.append(1))
-        self.assertEqual((restarts, len(self.asked("code changed"))), ([], 1))
+    def test_a_code_change_during_the_run_asks_nothing_and_never_restarts(self):
+        path = self.run_engine(FakeMonid(routes()), fingerprint=self.changing_code())
         self.assertEqual(len(self.sheet(path)), 4)
-
-    def test_unchanged_code_asks_nothing(self):
-        self.run_engine(FakeMonid(routes()))
-        self.assertEqual(self.asked("code changed"), [])
+        self.assertFalse(any("code changed" in line for line in self.said))
 
     def test_the_code_fingerprint_follows_the_files_on_disk(self):
         self.assertEqual(cli.code_fingerprint(), cli.code_fingerprint())
@@ -894,17 +818,18 @@ class Run(unittest.TestCase):
     def entry_ddg(self, fake):
         return [i for e, i in fake.sent if e == DDG and i["queryParams"]["q"] == "Paper X"]
 
-    def test_a_5xx_with_monids_own_error_code_is_tried_again_and_switched_one_without_is_not(self):
-        coded = FakeMonid(routes(), refused={DDG: (500, "PROVIDER_ERROR")})
-        self.run_engine(coded)
-        self.assertEqual(len(self.entry_ddg(coded)), 1 + engine_module.REFUSED_TRIES)
-        self.assertIn((GOOGLE, {"body": {"query": "Paper X"}}), coded.sent)
+    def test_every_5xx_is_tried_again_then_switched_with_or_without_monids_own_code(self):
+        for refused in ((500, "PROVIDER_ERROR"), 500, 408):
+            self.out, self.calls = tempfile.mkdtemp(), tempfile.mkdtemp()
+            fake = FakeMonid(routes(), refused={DDG: refused})
+            self.run_engine(fake)
+            self.assertEqual(len(self.entry_ddg(fake)), 1 + engine_module.REFUSED_TRIES, refused)
+            self.assertIn((GOOGLE, {"body": {"query": "Paper X"}}), fake.sent)
         self.out, self.calls = tempfile.mkdtemp(), tempfile.mkdtemp()
-        bare = FakeMonid(routes(), refused={DDG: 500})
-        self.run_engine(bare)
-        self.assertEqual(len(self.entry_ddg(bare)), 1)
-        self.assertNotIn((GOOGLE, {"body": {"query": "Paper X"}}), bare.sent)
-        self.assertEqual([e for e in self.log() if e["event"] == "tool switched"], [])
+        bad = FakeMonid(routes(), refused={DDG: 400})        # a plain 4xx is never tried again
+        self.run_engine(bad)
+        self.assertEqual(len(self.entry_ddg(bad)), 1)
+        self.assertNotIn((GOOGLE, {"body": {"query": "Paper X"}}), bad.sent)
 
     def test_a_502_or_504_with_no_run_list_is_sent_again_once_never_switched(self):
         fake = FakeMonid(routes(), unanswered=[DDG], list_fails=True)        # Monid's run list cannot be asked
@@ -985,7 +910,7 @@ class Run(unittest.TestCase):
         agents = FakeAgents(REVIEW, SEARCHES, missed={"Grace Hopper": [self.GRACE]})
         path = self.run_engine(fake, agents=agents)
         self.assertIn("Names for Paul Kudlow:\n  1. Grace Hopper, for Paul Kudlow (company)\n"
-                      "Approved by default; wealth and fame exclusions: none.", self.said)
+                      "Approved by default.", self.said)
         item = next(i for i in agents.items["step9_az_check"] if i["name"] == "Grace Hopper")
         self.assertEqual((item["link"], item["candidate_links"]), ("", ["https://www.linkedin.com/in/grace-hopper-3"]))
         row = next(r for r in self.table(path, "Warm paths") if r["person"] == "Grace Hopper")
@@ -1341,7 +1266,8 @@ class Run(unittest.TestCase):
 
     def test_a_run_started_again_after_the_bell_writes_its_file_from_what_is_kept_with_no_call(self):
         fake = FakeMonid(routes())
-        self.run_engine(fake, ask=answers(**{"Sign?": "yes"}))                   # dies before the final gate
+        self.run_engine(fake)
+        os.remove(os.path.join(self.out, "warm_paths.xlsx"))                     # as if it died before its file
         sent, clock = len(fake.sent), [100]
         nobody = lambda step, folder: None                   # no agent is there any more
         path = self.run_engine(fake, agents=nobody, now=lambda: clock[0])        # the bell (100) has rung
@@ -1351,8 +1277,7 @@ class Run(unittest.TestCase):
 
     def test_one_more_saved_reply_after_a_restart_redoes_only_its_own_agent_items(self):
         first = FakeAgents(REVIEW, SEARCHES)
-        self.run_engine(FakeMonid(routes(), refused={YOUTUBE: 422}), agents=first,
-                        ask=answers(**{"Sign?": "yes"}))                         # one call gets no reply; dies at the gate
+        self.run_engine(FakeMonid(routes(), refused={YOUTUBE: 422}), agents=first)   # one call gets no reply
         more = routes() + [(YOUTUBE, "Paul Kudlow", {"videos": [{"title": "A new reply"}]})]
         again = FakeAgents(REVIEW, SEARCHES)
         path = self.run_engine(FakeMonid(more), agents=again)
@@ -1365,47 +1290,28 @@ class Run(unittest.TestCase):
 
     # ---- item 7: a killed run carries on -------------------------------------------------
 
-    def test_the_budget_signature_is_saved_and_a_restart_with_the_same_budget_bell_and_code_does_not_ask(self):
-        fake = FakeMonid(routes(), charges={GOOGLE: 0.5})
-        self.run_engine(fake, ask=answers(**{"Sign?": "yes"}))                   # dies before the final gate is answered
-        with open(os.path.join(self.out, "signed.json")) as f:
-            self.assertEqual(json.load(f), {"budget": 10.0, "bell": 100.0, "code": "same code"})
-        spent = self.ask.asked[-1].split("Spent ")[1].split(" ")[0]
-        sent = len(fake.sent)
-        path = self.run_engine(fake)                         # started again: the same out, budget, bell and code
-        self.assertEqual([q for q in self.ask.asked if "Sign?" in q], [])        # not asked again
-        self.assertEqual(len(self.ask.asked), 1)             # only the final gate, which had no answer yet
-        self.assertEqual(len(fake.sent), sent)               # the saved replies are reused
-        self.assertIn("Spent %s of $10.00" % spent, self.ask.asked[0])           # the spend carries on, not from $0
-        self.assertNotEqual(spent, "$0.00")
-        self.assertEqual(len(self.sheet(path)), 4)
-        self.assertTrue(any(line.startswith("Signed before") for line in self.said))
-
-    def test_another_budget_bell_or_code_is_signed_again_and_starts_its_spend_and_answers_anew(self):
+    def test_a_restart_carries_the_spend_on_and_asks_nothing(self):
         fake = FakeMonid(routes(), charges={GOOGLE: 0.5})
         self.run_engine(fake)
+        spent = self.ask.asked[-1].split("Spent ")[1].split(" ")[0]
+        self.assertNotEqual(spent, "$0.00")
+        sent = len(fake.sent)
+        path = self.run_engine(fake)                         # started again: the same out
+        self.assertEqual(len(fake.sent), sent)               # the saved replies are reused
+        self.assertIn("%s spent by earlier starts" % spent, self.ask.asked[0])
+        self.assertIn("Spent %s of $10.00" % spent, self.ask.asked[-1])          # the spend carries on, not from $0
+        self.assertEqual(len(self.sheet(path)), 4)
+        with open(os.path.join(self.out, "started.jsonl")) as f:
+            self.assertEqual([json.loads(line)["budget"] for line in f], [10.0, 10.0])
+
+    def test_another_budget_bell_or_code_keeps_the_spend_of_the_out_folder(self):
+        fake = FakeMonid(routes(), charges={GOOGLE: 0.5})
+        self.run_engine(fake)
+        before = self.ask.asked[-1].split("Spent ")[1].split(" ")[0]
         for change in ({"budget": 11}, {"bell": 101}, {"fingerprint": lambda: "other code"}):
             self.run_engine(fake, **change)
-            self.assertEqual(len([q for q in self.ask.asked if "Sign?" in q]), 1, change)
-            self.assertIn("Spent $0.00 of", self.ask.asked[-1])
-            self.assertEqual(len(self.ask.asked), 2)         # the final gate is asked again too
-            self.assertFalse(os.path.exists(os.path.join(self.out, "spent.jsonl")))    # the spend counts from $0
-
-    def test_answers_already_given_are_kept_and_reused_on_a_restart(self):
-        fake = FakeMonid(routes())
-        path = self.run_engine(fake)
-        with open(os.path.join(self.out, "answers.jsonl")) as f:
-            kept = [json.loads(line) for line in f]
-        self.assertEqual([(k["question"], k["answer"]) for k in kept], [(self.ask.asked[-1], "yes")])
-        os.remove(path)
-        self.assertEqual(self.run_engine(fake, ask=answers()), path)             # nobody answers: nothing is asked
-        self.assertEqual(self.ask.asked, [])
-        self.assertTrue(os.path.exists(path))
-        self.assertTrue(any(line.startswith('Answered before ("yes"') for line in self.said))    # and said so
-
-    def test_no_answer_is_not_kept_as_an_answer(self):
-        self.run_engine(FakeMonid(routes()), ask=answers(**{"Sign?": "yes"}))
-        self.assertFalse(os.path.exists(os.path.join(self.out, "answers.jsonl")))
+            self.assertIn("Spent %s of" % before, self.ask.asked[-1], change)    # one cap for the folder
+            self.assertTrue(os.path.exists(os.path.join(self.out, "spent.jsonl")))
 
     def test_the_supervisor_starts_the_run_again_with_the_same_arguments_until_it_finishes(self):
         starts, slept, said, codes, saved = [], [], [], [-9, 1, 0], iter([0, 3, 5])
@@ -1446,12 +1352,13 @@ class Run(unittest.TestCase):
             with self.assertRaises(SystemExit) as done:
                 cli.main(["supervise"] + arguments)
         self.assertEqual(done.exception.code, 0)
-        call.assert_called_once_with([cli.sys.executable, "-m", "wpe3", "run"] + arguments)
+        call.assert_called_once_with([cli.sys.executable, "-m", "wpe3", "run"] + arguments, stdin=cli.subprocess.DEVNULL)
 
     def test_the_line_that_starts_the_supervisor_at_boot_or_session_start_is_documented(self):
-        self.assertIn("nohup python -m wpe3 supervise --investors FILE --budget N --bell ISO "
-                      "--out DIR --calls DIR", cli.START_LINE)
-        self.assertEqual(cli.CRON_LINE, "@reboot MONID_API_KEY=<key> /home/user/wpe3/start_supervise.sh FILE N ISO DIR DIR")
+        engine_dir = os.path.dirname(os.path.dirname(os.path.abspath(cli.__file__)))
+        self.assertIn("cd %s && MONID_API_KEY=<key> nohup python3 -m wpe3 supervise --investors FILE --budget 50 "
+                      "--bell ISO --out DIR --calls DIR" % engine_dir, cli.START_LINE)   # this folder, not an old copy
+        self.assertEqual(cli.CRON_LINE, "@reboot MONID_API_KEY=<key> %s/start_supervise.sh FILE 50 ISO DIR DIR" % engine_dir)
         self.assertIn("START_LINE", cli.__doc__)
         self.assertIn("start_supervise.sh", cli.__doc__)
 
@@ -1461,12 +1368,12 @@ class Run(unittest.TestCase):
         import subprocess
         import time
         with open(self.SCRIPT) as f:
-            self.assertIn("#   " + cli.CRON_LINE + "\n", f.read())
+            self.assertIn("/start_supervise.sh FILE 50 ISO DIR DIR\n", f.read())
         self.assertTrue(os.access(self.SCRIPT, os.X_OK))
         bin_folder, got = tempfile.mkdtemp(), os.path.join(self.out, "got.txt")
-        with open(os.path.join(bin_folder, "python"), "w") as f:                 # stands in for the engine
+        with open(os.path.join(bin_folder, "python3"), "w") as f:                 # stands in for the engine
             f.write('#!/bin/sh\nprintf "%%s\\n" "$PWD" "$MONID_API_KEY" "$@" > "%s"\n' % got)
-        os.chmod(os.path.join(bin_folder, "python"), 0o755)
+        os.chmod(os.path.join(bin_folder, "python3"), 0o755)
         env = dict(os.environ, PATH=bin_folder + os.pathsep + os.environ["PATH"], MONID_API_KEY="k")
         out = os.path.join(self.out, "new out")
         values = [self.investors, "5", "2026-12-08T16:00:00+00:00", out, self.calls]
@@ -1489,9 +1396,9 @@ class Run(unittest.TestCase):
         import time
         here, bin_folder = tempfile.mkdtemp(), tempfile.mkdtemp()
         got = os.path.join(here, "got.txt")
-        with open(os.path.join(bin_folder, "python"), "w") as f:
+        with open(os.path.join(bin_folder, "python3"), "w") as f:
             f.write('#!/bin/sh\nprintf "%%s\\n" "$@" > "%s"\n' % got)
-        os.chmod(os.path.join(bin_folder, "python"), 0o755)
+        os.chmod(os.path.join(bin_folder, "python3"), 0o755)
         env = dict(os.environ, PATH=bin_folder + os.pathsep + os.environ["PATH"], MONID_API_KEY="k")
         values = ["investors.json", "5", "2026-12-08T16:00:00+00:00", "runs/out 1", "calls"]
         self.assertEqual(subprocess.call(["sh", self.SCRIPT] + values, env=env, cwd=here), 0)
@@ -1517,19 +1424,16 @@ class Run(unittest.TestCase):
         self.assertEqual([e["why"] for e in self.log() if e["event"] == "run list lookup switched off for this run"],
                          ['no "items" list'])
         self.assertEqual(len(self.entry_ddg(fake)), 2)       # the lookup is off: put back, sent again once
-        self.out, self.calls = tempfile.mkdtemp(), tempfile.mkdtemp()
-        unsigned = FakeMonid(routes())
-        self.run_engine(unsigned, ask=answers())             # not signed: nothing is read
-        self.assertEqual(getattr(unsigned, "shape_reads", 0), 0)
 
     def test_there_is_no_batch_time_limit_on_the_command_line(self):
         arguments = ["run", "--investors", self.investors, "--budget", "5", "--bell", "2026-12-08T16:00:00+00:00",
-                     "--out", self.out, "--calls", self.calls]
+                     "--out", self.out, "--calls", self.calls, "--agents-outside"]
         with mock.patch.dict(os.environ, {"MONID_API_KEY": "k"}), mock.patch.object(cli, "run") as run:
             with self.assertRaises(SystemExit):
                 cli.main(arguments + ["--batch-minutes", "30"])
-            cli.main(arguments)
-        self.assertEqual(run.call_args.kwargs, {})
+            with self.assertRaises(SystemExit):
+                cli.main(arguments)
+        self.assertEqual(run.call_args.kwargs, {"agents_hook": None, "sites": None})
 
     # ---- the command line ----------------------------------------------------------------
 

@@ -8,8 +8,8 @@ from unittest import mock
 
 from tests.fake import FakeMonid
 from wpe3 import monid as monid_module
-from wpe3.monid import (Budget, Client, Monid, NoCall, OldCalls, RateLimited, Refused, Stops, Store, Tool,
-                        Unanswered, call_key, charge_of)
+from wpe3.monid import (Budget, Client, Monid, NoCall, RateLimited, Refused, Stops, Store, Tool,
+                        Unanswered, call_key, charge_of, tool_id)
 
 SLEPT = []
 PAID = Tool("apify", "/paid", 1.0)
@@ -23,8 +23,8 @@ class Sends:
         self.send = lambda provider, endpoint, tool_input, on_run=None: send(provider, endpoint, tool_input)
 
 
-def client(fake, budget=100, bell=10, now=lambda: 0, folder=None, old=None, continues=(), sleep=None):
-    store = Store(folder or tempfile.mkdtemp(), old)
+def client(fake, budget=100, bell=10, now=lambda: 0, folder=None, continues=(), sleep=None):
+    store = Store(folder or tempfile.mkdtemp())
     monid = fake if hasattr(fake, "send") else Sends(fake)
     logged = []
     log = lambda event, **facts: logged.append(dict(facts, event=event))
@@ -732,9 +732,19 @@ class SavedReplies(unittest.TestCase):
         c = client(fake, folder=folder, bell=10, now=lambda: clock.now, sleep=clock.sleep)
         with self.assertRaises(NoCall) as why:
             c.call(PAID, {"body": {}})
-        self.assertIn("no record of run run-7 before the bell", str(why.exception))
+        self.assertIn("no record of run run-7 in time", str(why.exception))
         self.assertEqual((len(fake.asked_records), clock.slept, fake.sent, c.resent), (6, [2] * 5, [], 0))
-        self.assertEqual(c.logged[-1]["event"], "no record before the bell")
+        self.assertEqual(c.logged[-1]["event"], "no record in time")
+
+    def test_asking_monid_for_the_record_stops_after_ten_minutes_when_the_bell_is_far(self):
+        folder = tempfile.mkdtemp()
+        self.out_with_no_reply(folder)
+        fake, clock = FakeMonid([("/paid", "", {"x": 7})]), Clock()
+        c = client(fake, folder=folder, bell=10 ** 6, now=lambda: clock.now, sleep=clock.sleep)
+        with self.assertRaises(NoCall) as why:
+            c.call(PAID, {"body": {}})
+        self.assertIn("in time", str(why.exception))
+        self.assertEqual(sum(clock.slept), monid_module.RECORD_WAIT)    # one hung call never holds the run
 
     def test_a_reply_that_is_not_completed_is_not_saved_as_a_reusable_reply(self):
         failed = lambda provider, endpoint, tool_input: {"runId": "r1", "status": "FAILED", "output": None,
@@ -745,6 +755,78 @@ class SavedReplies(unittest.TestCase):
         self.assertIn("FAILED: not saved", str(why.exception))
         self.assertFalse(os.path.exists(c.store.path(call_key(PAID, {"body": {}}))))
         self.assertEqual((c.store.count(), c.budget.spent, c.budget.held), (0, 0.25, 0))
+
+    def test_a_failed_run_with_no_charge_is_sent_again_once_at_once(self):
+        statuses = ["FAILED", "COMPLETED"]
+        sent = []
+
+        def send(provider, endpoint, tool_input):
+            sent.append(1)
+            return {"runId": "r%d" % len(sent), "status": statuses.pop(0), "output": {"x": 1}, "cost": {"value": 0}}
+        c = client(send)
+        self.assertEqual(c.call(PAID, {"body": {}}).output, {"x": 1})
+        self.assertEqual((len(sent), c.resent), (2, 1))
+        self.assertTrue(any(e["event"].startswith("sent again: Monid's reply says FAILED") for e in c.logged))
+
+    def test_a_free_failed_run_is_sent_again_only_once(self):
+        sent = []
+
+        def send(provider, endpoint, tool_input):
+            sent.append(1)
+            return {"runId": "r%d" % len(sent), "status": "TIMED_OUT", "output": None, "cost": {"value": 0}}
+        c = client(send)
+        with self.assertRaises(NoCall):
+            c.call(PAID, {"body": {}})
+        self.assertEqual(len(sent), 2)
+
+
+class MonidRefusesEveryCall(unittest.TestCase):
+    """A dead key or an empty balance stops the whole run, loudly (user, 10 Dec)."""
+
+    def test_25_refusals_in_a_row_for_the_key_stop_the_run(self):
+        c = client(FakeMonid(refused={"/paid": 401}))
+        for n in range(monid_module.FATAL_AFTER - 1):
+            with self.assertRaises(NoCall):
+                c.call(PAID, {"body": {"n": n}})
+        with self.assertRaises(monid_module.Fatal) as why:
+            c.call(PAID, {"body": {"n": "last"}})
+        self.assertIn("MONID_API_KEY", str(why.exception))
+        with self.assertRaises(monid_module.Fatal):          # nothing else is called either
+            c.call(FREE, {"body": {}})
+
+    def test_blocked_replies_count_and_a_reply_in_between_starts_the_count_again(self):
+        answers = []
+
+        def send(provider, endpoint, tool_input):
+            status = "COMPLETED" if tool_input["body"].get("ok") else "BLOCKED"
+            answers.append(status)
+            return {"runId": "r%d" % len(answers), "status": status, "output": {}, "cost": {"value": 0}}
+        c = client(send)
+        for n in range(monid_module.FATAL_AFTER - 1):
+            with self.assertRaises(NoCall):
+                c.call(PAID, {"body": {"n": n}})
+        c.call(PAID, {"body": {"ok": True}})
+        with self.assertRaises(NoCall):                      # not fatal: the count started again
+            c.call(PAID, {"body": {"n": "again"}})
+        self.assertIsNone(c.fatal)
+
+    def test_other_refusals_never_stop_the_run(self):
+        c = client(FakeMonid(refused={"/paid": 404}))
+        for n in range(monid_module.FATAL_AFTER + 5):
+            with self.assertRaises(NoCall):
+                c.call(PAID, {"body": {"n": n}})
+        self.assertIsNone(c.fatal)
+
+
+class BudgetReached(unittest.TestCase):
+    def test_the_cap_is_said_once_and_paid_calls_stop(self):
+        said = []
+        b = Budget(1.0, 1.0, say=said.append)
+        for _ in range(3):
+            with self.assertRaises(NoCall):
+                b.hold(PAID)
+        self.assertEqual(len(said), 1)
+        self.assertIn("Budget reached", said[0])
 
     def test_a_rate_limited_call_was_not_run_and_is_not_charged(self):
         fake = FakeMonid(rate_limited=[("/paid", "a")], charges={"/paid": 1.0})
@@ -842,77 +924,6 @@ class BudgetRule(unittest.TestCase):
         self.assertEqual((held, c.budget.held), ([1.0], 0))
 
 
-class OldSavedReplies(unittest.TestCase):
-    """The 8 Dec runs' ledger.jsonl plus replies/, read only."""
-
-    def setUp(self):
-        self.old = tempfile.mkdtemp()
-        os.mkdir(os.path.join(self.old, "replies"))
-        events = [
-            {"ev": "asked", "key": "k1", "tool": "apify:/paid", "input": {"body": {"q": "a"}}},
-            {"ev": "posted", "key": "k1", "run_id": "old-1"},
-            {"ev": "answered", "key": "k1", "run_id": "old-1", "reply": "replies/k1.old-1.json", "status": "COMPLETED"},
-            {"ev": "asked", "key": "k4", "tool": "apify:/paid", "input": {"body": {"q": "d"}}},
-            {"ev": "posted", "key": "k4", "run_id": "old-4"},
-            {"ev": "answered", "key": "k4", "run_id": "old-4", "reply": "replies/k4.old-4.json", "status": "REFUSED"},
-            {"ev": "asked", "key": "k2", "tool": "apify:/paid", "input": {"body": {"q": "b"}}},
-            {"ev": "posted", "key": "k2", "run_id": "old-2"},
-            {"ev": "asked", "key": "k3", "tool": "apify:/paid", "input": {"body": {"q": "c"}}},
-            {"ev": "unmade", "key": "k3"}]
-        with open(os.path.join(self.old, "ledger.jsonl"), "w") as f:
-            f.write("".join(json.dumps(e) + "\n" for e in events) + "not json\n")
-        with open(os.path.join(self.old, "replies", "k1.old-1.json"), "w") as f:
-            json.dump({"runId": "old-1", "status": "COMPLETED", "output": {"old": 1}}, f)
-        self.before = self.snapshot()
-
-    def snapshot(self):
-        with open(os.path.join(self.old, "ledger.jsonl")) as f:
-            return sorted(os.listdir(self.old)), f.read()
-
-    def test_an_8_dec_reply_with_the_same_tool_and_input_is_reused_and_not_paid_again(self):
-        fake = FakeMonid(charges={"/paid": 1.0})
-        c = client(fake, old=OldCalls(self.old))
-        reply = c.call(PAID, {"body": {"q": "a"}})
-        self.assertEqual((reply.output, reply.sent, fake.sent, c.budget.spent), ({"old": 1}, False, [], 0))
-        self.assertEqual(c.store.text(reply.key), '{"old": 1}')
-
-    def test_an_8_dec_call_with_no_saved_reply_is_asked_for_by_its_run(self):
-        fake = FakeMonid(records={"old-2": {"runId": "old-2", "status": "COMPLETED", "output": {"old": 2},
-                                            "cost": {"value": 0.04}}})
-        reply = client(fake, old=OldCalls(self.old)).call(PAID, {"body": {"q": "b"}})
-        self.assertEqual((reply.output, fake.asked_records, fake.sent), ({"old": 2}, ["old-2"], []))
-
-    def test_an_8_dec_reply_that_is_not_completed_is_not_reused_monid_is_asked(self):
-        charged = {"old-4": {"runId": "old-4", "status": "REFUSED", "output": None, "cost": {"value": 0.04}}}
-        fake = FakeMonid([("/paid", "d", {"new": 4})], records=charged)
-        with self.assertRaises(NoCall):                  # Monid charged for it: not sent again
-            client(fake, old=OldCalls(self.old)).call(PAID, {"body": {"q": "d"}})
-        self.assertEqual((fake.sent, fake.asked_records), ([], ["old-4"]))
-        fake = FakeMonid([("/paid", "d", {"new": 4})],   # Monid's record shows no charge: sent again
-                         records={"old-4": {"runId": "old-4", "status": "REFUSED", "output": None, "cost": {"value": 0}}})
-        reply = client(fake, old=OldCalls(self.old)).call(PAID, {"body": {"q": "d"}})
-        self.assertEqual((reply.output, reply.sent, fake.asked_records), ({"new": 4}, True, ["old-4"]))
-
-    def test_a_call_the_8_dec_runs_never_sent_is_sent(self):
-        fake = FakeMonid([("/paid", "c", {"new": 3})])
-        reply = client(fake, old=OldCalls(self.old)).call(PAID, {"body": {"q": "c"}})
-        self.assertEqual((reply.output, reply.sent, fake.asked_records), ({"new": 3}, True, []))
-
-    def test_the_8_dec_folder_is_only_read(self):
-        not_run = {"status": "FAILED", "output": None}
-        c = client(FakeMonid(records={"old-2": not_run, "old-4": not_run}), old=OldCalls(self.old))
-        for q in "abcd":
-            try:
-                c.call(PAID, {"body": {"q": q}})
-            except NoCall:
-                pass
-        self.assertEqual(self.snapshot(), self.before)
-        self.assertEqual(os.listdir(os.path.join(self.old, "replies")), ["k1.old-1.json"])
-
-    def test_no_8_dec_folder_is_no_saved_replies(self):
-        self.assertEqual(OldCalls(os.path.join(self.old, "none")).reply_file, {})
-
-
 class MonidOverHttps(unittest.TestCase):
     def requests(self, *replies):
         sent, left = [], list(replies)
@@ -989,7 +1000,7 @@ class MonidOverHttps(unittest.TestCase):
         c = client(real, bell=10, now=lambda: clock.now, sleep=clock.sleep)
         with self.assertRaises(NoCall) as why:
             c.call(PAID, {"body": {}})
-        self.assertIn("before the bell", str(why.exception))
+        self.assertIn("in time", str(why.exception))
         self.assertEqual([m for m, _ in calls].count("POST"), 1)
         polled = [at for m, at in calls if m == "GET"]
         self.assertGreaterEqual(max(polled), 10 + 120 - 2)   # still asked through the grace after the bell
@@ -1129,12 +1140,11 @@ class CallTypeStop(unittest.TestCase):
             stops.count(FREE, 0)
         self.assertFalse(stops.allow(FREE))              # not one of the tools that continue
 
-    def test_only_the_six_named_tools_continue_by_default(self):
+    def test_every_tool_of_the_engine_continues_by_default(self):
         from wpe3 import engine
-        self.assertEqual(engine.CONTINUE_BY_DEFAULT, {
-            "litescrape:/web/fetch", "anyapi:/linkedin.search_leads", "anyapi:/google.ai_overview_preview",
-            "litescrape:/duckduckgo/search", "anyapi:/linkedin.profile", "dataforseo:/onpage/content-parsing",
-            "mrscraper:/serp/google"})
+        tools = {tool_id(t) for t in vars(engine).values() if isinstance(t, Tool)}
+        self.assertEqual(engine.CONTINUE_BY_DEFAULT, tools)          # no tool stays stopped (user, 10 Dec)
+        self.assertEqual(len(tools), 12)
 
     def test_stops_has_a_log_and_asks_nobody(self):
         stops = Stops()                                  # no log given: still nothing to call that is missing

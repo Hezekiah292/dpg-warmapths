@@ -15,7 +15,7 @@ from datetime import datetime
 
 API = "https://api.monid.ai"
 # Monid's run list, for a call that went out and got no run id. Path, paging and field names
-# are the ones of the Meridius run's saved requests and replies (user, 9 Dec):
+# are the ones of an earlier client run's saved requests and replies (user, 9 Dec):
 # GET /v1/runs?limit=100[&cursor=<cursor>] answers {"items": [...], "cursor": <the next page's
 # cursor, absent on the last page>}; an item has "runId", "provider", "endpoint", "status" and
 # "createdAt" and no "input"; a run's input is in its own record, GET /v1/runs/<runId>.
@@ -32,6 +32,9 @@ OVERSPEND_OK = 5.0       # going over the budget is fine if the overspend is $5 
 STOP_AFTER = 20          # a call type is checked for its stop only after 20 calls
 REPEATS_OVER = 0.20      # more than 20% repeats stops the call type
 FINAL = {"COMPLETED", "FAILED", "ERROR", "CANCELLED", "TIMED_OUT", "BLOCKED", "REFUSED"}
+RECORD_WAIT = 600        # seconds a run's record is asked for before the call counts as not made
+FATAL_AFTER = 25         # calls refused in a row for the key or the balance (401/402/403, BLOCKED): the run stops
+NO_CHARGE_RETRY = {"FAILED", "ERROR", "CANCELLED", "TIMED_OUT", "REFUSED"}   # sent again once when free
 POLL_SECONDS = 2
 POLL_TIMES = 300         # then the client says so and goes on asking Monid: never sent twice
 
@@ -41,6 +44,11 @@ Reply = namedtuple("Reply", "key output sent")     # sent: this run sent the cal
 
 class NoCall(Exception):
     """The call was not made, or gave no reply; the message says why."""
+
+
+class Fatal(BaseException):
+    """Monid refuses every call: a dead key or an empty balance. It ends the whole run (not one
+    investor), loudly; a restart cannot change it until the key or the balance is fixed."""
 
 
 class RateLimited(NoCall):
@@ -136,7 +144,7 @@ class Monid:
         lookup runs at a time.
 
         The list is in the order of the run ids, newest first, and a run's "createdAt" is
-        never before its id was made (the Meridius run's saved pages). So once the last run
+        never before its id was made (an earlier client run's saved pages). So once the last run
         of a page was created before `since`, no later page holds a run made after it, and
         the paging stops there; only while the ids read so far really are in that order."""
         with self.lookup:
@@ -271,63 +279,23 @@ def call_key(tool, tool_input):
     return hashlib.sha256(exact.encode()).hexdigest()
 
 
-class OldCalls:
-    """The saved replies of the 8 Dec runs (ledger.jsonl plus replies/), read only."""
-
-    def __init__(self, folder):
-        self.folder = folder
-        self.reply_file, self.run_id = {}, {}        # our key -> reply file / last run id
-        theirs = {}                                  # their key -> our key
-        try:
-            ledger = open(os.path.join(folder, "ledger.jsonl"), encoding="utf-8")
-        except FileNotFoundError:
-            return
-        with ledger:
-            for line in ledger:
-                try:
-                    event = json.loads(line)
-                except ValueError:
-                    continue
-                kind, key = event.get("ev"), event.get("key")
-                if kind == "asked" and ":" in str(event.get("tool")) and "input" in event:
-                    provider, endpoint = event["tool"].split(":", 1)
-                    theirs[key] = call_key(Tool(provider, endpoint, 0), event["input"])
-                elif (kind == "answered" and key in theirs and event.get("reply")
-                      and event.get("status") == "COMPLETED"):      # others: Monid is asked (E)
-                    self.reply_file[theirs[key]] = event["reply"]
-                elif kind == "posted" and key in theirs and event.get("run_id"):
-                    self.run_id[theirs[key]] = event["run_id"]
-
-    def reply(self, key):
-        if key not in self.reply_file:
-            return None
-        try:
-            with open(os.path.join(self.folder, self.reply_file[key]), encoding="utf-8") as f:
-                return json.load(f)
-        except (FileNotFoundError, ValueError):
-            return None
-
-
 class Store:
     """Every call is saved (tool + exact input = key) with its reply, across runs."""
 
-    def __init__(self, folder, old=None):
-        self.folder, self.old = folder, old
+    def __init__(self, folder):
+        self.folder = folder
         os.makedirs(folder, exist_ok=True)
 
     def path(self, key, kind="json"):
         return os.path.join(self.folder, key + "." + kind)
 
     def get(self, key):
-        """The saved reply: ours, or the 8 Dec one (then kept with ours too)."""
+        """The saved reply; None when there is none."""
         try:
             with open(self.path(key), encoding="utf-8") as f:
                 return json.load(f)["reply"]
         except FileNotFoundError:
-            reply = self.old.reply(key) if self.old else None
-            if reply is not None:
-                self.save(key, None, None, reply)
-            return reply
+            return None
 
     def save(self, key, tool, tool_input, reply):
         saved = {"tool": tool_id(tool) if tool else None, "input": tool_input, "reply": reply}
@@ -352,7 +320,7 @@ class Store:
             with open(self.path(key, "sent"), encoding="utf-8") as f:
                 return json.load(f).get("runId")
         except (FileNotFoundError, ValueError):
-            return self.old.run_id.get(key) if self.old else None
+            return None
 
     def marker(self, key):
         try:
@@ -389,8 +357,10 @@ class Store:
 class Budget:
     """One total budget, signed once per run; it is the cap. No other spend stop."""
 
-    def __init__(self, cap, spent=0.0, on_charge=None):
+    def __init__(self, cap, spent=0.0, on_charge=None, say=None):
         self.cap = float(cap)
+        self.say = say or (lambda line: None)
+        self.told = False            # the cap is said once, when it is reached
         self.spent = float(spent)    # real charges only; a restarted run carries its spend on
         self.on_charge = on_charge or (lambda charge: None)      # told every real charge
         self.held = 0.0              # reserved for calls that are out
@@ -411,6 +381,10 @@ class Budget:
                 if amount == 0:
                     return 0.0
                 if self.spent >= self.cap or self.spent + amount > self.cap + OVERSPEND_OK:
+                    if not self.told:
+                        self.told = True
+                        self.say("Budget reached: $%.2f of $%.2f spent. No more paid calls; free and "
+                                 "saved ones go on, and the run finishes with what it has." % (self.spent, self.cap))
                     raise NoCall("budget: $%.2f of $%.2f spent" % (self.spent, self.cap))
                 used = self.spent + self.held
                 if used < self.cap and used + amount <= self.cap + OVERSPEND_OK:
@@ -516,11 +490,15 @@ class Client:
         monid.now = now
         self.in_flight = {}          # key -> Event, for a call that is out right now
         self.lock = threading.Lock()
+        self.refused_in_a_row = 0    # calls refused for the key or the balance, with no reply in between
+        self.fatal = None            # why Monid refuses every call: the run stops
         self.slots = threading.BoundedSemaphore(MAX_OUT)
 
     def call(self, tool, tool_input):
         """Return the reply for this exact call. A saved reply is reused free; a call with the
         same tool and input is never paid twice. Raises NoCall when the call is not made."""
+        if self.fatal:
+            raise Fatal(self.fatal)
         key = call_key(tool, tool_input)
         with self.lock:
             other = self.in_flight.get(key)
@@ -574,8 +552,10 @@ class Client:
                     reply = self.send_in_slot(
                         tool.provider, tool.endpoint, tool_input,
                         on_run=lambda run_id: self.store.mark_sent(key, run_id, resent, sent_at))
-                except (RateLimited, Refused):
+                except (RateLimited, Refused) as error:
                     self.store.unmark_sent(key)   # Monid did not run it
+                    if isinstance(error, Refused) and error.status in (401, 402, 403):
+                        self.key_refused(tool, str(error))
                     raise
                 except Exception as error:        # it went out and no reply came back
                     self.log("no reply yet", tool=tool_id(tool), why=type(error).__name__)
@@ -596,10 +576,36 @@ class Client:
         finally:
             if not settled:                       # any other error: the held money is released
                 self.budget.settle(tool, held)
+        if reply.get("status") == "BLOCKED":
+            self.key_refused(tool, "Monid's reply says BLOCKED")
         if not completed(reply):                  # not a reply to reuse: it is not saved
+            if (reply.get("status") in NO_CHARGE_RETRY and charge_of(reply) == 0 and key not in self.again
+                    and not self.store.resent_before(key) and self.now() < self.bell):
+                self.store.unmark_sent(key)       # free and failed: sent again once, now
+                with self.lock:
+                    self.again.add(key)
+                    self.resent += 1
+                self.log("sent again: Monid's reply says %s with no charge" % reply.get("status"),
+                         tool=tool_id(tool))
+                return self._call(key, tool, tool_input)
             raise NoCall("Monid's reply says %s: not saved" % reply.get("status"))
+        with self.lock:
+            self.refused_in_a_row = 0
         self.store.save(key, tool, tool_input, reply)
         return Reply(key, reply.get("output"), True)
+
+    def key_refused(self, tool, why):
+        """One more call refused for the key or the balance. FATAL_AFTER in a row, with no reply
+        in between, stop the whole run, loudly: nothing else can be called either."""
+        with self.lock:
+            self.refused_in_a_row += 1
+            if self.refused_in_a_row < FATAL_AFTER or self.fatal:
+                return
+            self.fatal = ("Monid refused %d calls in a row for the key or the balance (last: %s, %s). "
+                          "Check MONID_API_KEY and the Monid balance, then start the run again: every "
+                          "saved reply and agent verdict is reused." % (self.refused_in_a_row, tool_id(tool), why))
+        self.log("run stopped: Monid refuses every call", why=self.fatal)
+        raise Fatal(self.fatal)
 
     def take_slot(self):
         """Wait until fewer than MAX_OUT calls are out; the bell ends the wait."""
@@ -627,7 +633,7 @@ class Client:
             return None                           # not in Monid's run list: sent again once
         record = self.record_of(run_id, tool)
         if record is None:
-            raise NoCall("Monid gave no record of run %s before the bell: not sent again" % run_id)
+            raise NoCall("Monid gave no record of run %s in time: not sent again" % run_id)
         if completed(record):
             self.store.save(key, tool, tool_input, record)
             return record
@@ -737,9 +743,9 @@ class Client:
         return None
 
     def record_of(self, run_id, tool):
-        """Keep asking Monid for the run's record, with a pause before each new ask, until
-        the bell: then None."""
-        told = False
+        """Keep asking Monid for the run's record, with a pause before each new ask, for
+        RECORD_WAIT seconds and never after the bell: then None."""
+        told, until = False, min(self.bell, self.now() + RECORD_WAIT)
         while True:
             try:
                 return self.monid.record(run_id)
@@ -748,7 +754,7 @@ class Client:
                     self.log("Monid has not given the final record yet", tool=tool_id(tool),
                              run=run_id, why=type(error).__name__)
                     told = True
-                if self.now() >= self.bell:
-                    self.log("no record before the bell", tool=tool_id(tool), run=run_id)
+                if self.now() >= until:
+                    self.log("no record in time", tool=tool_id(tool), run=run_id)
                     return None
                 self.sleep(POLL_SECONDS)

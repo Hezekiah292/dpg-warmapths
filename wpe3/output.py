@@ -1,5 +1,5 @@
 """Step 9 (two agent checks, the deep check, then the final A-Z check), step 10 (outreach
-templates) and step 11 (the final file, filled by the rules of the Hyviva final file)."""
+templates) and step 11 (the final file, filled by the rules of the earlier final files)."""
 import os
 import re
 
