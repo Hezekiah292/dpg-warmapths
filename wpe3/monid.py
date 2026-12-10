@@ -48,7 +48,7 @@ class NoCall(Exception):
 
 class Fatal(BaseException):
     """Monid refuses every call: a dead key or an empty balance. It ends the whole run (not one
-    investor), loudly; a restart cannot change it until the key or the balance is fixed."""
+    target), loudly; a restart cannot change it until the key or the balance is fixed."""
 
 
 class RateLimited(NoCall):

@@ -9,11 +9,14 @@ from . import agents
 from .names import norm
 from .people import slug_of
 
-COLUMNS = ["investor_name", "firm", "rank", "person", "linkedin", "warm_no_screen", "evidence_count",
-           "sources", "flags", "reason", "raw_keys", "linkedin_status", "linkedin_reason",
-           "source_part", "part_rank", "investor_key", "tie", "personal_relationship", "project",
-           "hook", "opener", "strength"]
+COLUMNS = ["company", "decision_maker", "role", "rank", "person", "linkedin", "warm_no_screen",
+           "evidence_count", "sources", "flags", "reason", "raw_keys", "linkedin_status",
+           "linkedin_reason", "source_part", "part_rank", "decision_maker_key", "tie",
+           "personal_relationship", "project", "hook", "opener", "strength"]
 SHEETS = ("Warm paths", "Extras", "Dropped")
+BY_COMPANY = "By company"
+COMPANY_COLUMNS = ["company", "decision_makers", "warm_paths", "strong", "medium", "weak", "extras",
+                   "decision_makers_with_no_warm_path"]
 AZ_WRITES = ("tie", "personal_relationship", "project", "hook", "opener")
 STRENGTH_ORDER = {"strong": 0, "medium": 1, "weak": 2}
 ENGINE_FACTS = ("title", "journal", "year", "number", "part", "role", "company", "quote")
@@ -29,7 +32,7 @@ def final_check(people, tasks, store):
     A row a check's agents never checked (stalled, replaced 3 times) is kept and marked not
     checked; a row marked not checked is never removed here.
     Returns (kept, removed); each removed row has its reason in "removed"."""
-    items = [{"id": "r%d" % i, "investor": p["investor"], "investor_linkedin": p["investor_linkedin"],
+    items = [{"id": "r%d" % i, "target": p["target"], "target_linkedin": p["target_linkedin"],
               "name": p["name"], "name_as_found": p["found_as"], "link": p["link"],
               "link_from": p["link_from"], "link_note": p.get("link_note", ""), "source_type": p["type"],
               "tie_quote": p.get("tie_quote") or p.get("quote") or "",
@@ -67,7 +70,7 @@ def final_check(people, tasks, store):
     return kept, removed
 
 
-def az_check(people, tasks, store):
+def az_check(people, tasks, store, pitch=""):
     """The final A-Z check, after the two final checks and the deep check: up to 20 agents,
     TRUE or FALSE per row with an exact quote from the raw files. The verdict files must carry
     an "agent_id", and one that is in a deep-search (step 8b) verdict file is refused.
@@ -75,8 +78,9 @@ def az_check(people, tasks, store):
     its reason in "removed". A row no A-Z agent checked (stalled, replaced 3 times), and a
     row an earlier step marked not checked, is never failed: it is passed on, marked not
     checked, with the columns only the A-Z agent writes left empty."""
-    items = [{"id": "z%d" % i, "investor": p["investor"], "investor_linkedin": p["investor_linkedin"],
-              "firm": p.get("firm", ""), "name": p["name"], "name_as_found": p["found_as"],
+    items = [{"id": "z%d" % i, "target": p["target"], "target_linkedin": p["target_linkedin"],
+              "company": p.get("firm", ""), "role": p.get("target_role", ""), "pitch": pitch,
+              "name": p["name"], "name_as_found": p["found_as"],
               "link": p["link"], "link_from": p["link_from"], "link_note": p.get("link_note", ""),
               "candidate_links": p.get("candidate_links", []),
               "rejected_links": p.get("rejected_links", []), "source_type": p["type"],
@@ -146,27 +150,27 @@ def hook(p):
         return "Co-inventor on '%s'%s%s" % (p["title"], _brackets(p["number"]), _part(p))
     if p["type"] == "entry":
         return " ".join(p["quote"].split())
-    return "%s at %s with %s" % (p["role"], p["company"], p["investor"])
+    return "%s at %s with %s" % (p["role"], p["company"], p["target"])
 
 
 def opener(p):
     """The first line to the warm path, written so that it reads naturally."""
-    investor = p["investor"]
-    if p["type"] == "recommendation" and p.get("wrote") == "investor":
-        return "I saw %s wrote on your LinkedIn that %s" % (investor, hook(p))
+    target = p["target"]
+    if p["type"] == "recommendation" and p.get("wrote") == "target":
+        return "I saw %s wrote on your LinkedIn that %s" % (target, hook(p))
     if p["type"] == "recommendation":
-        return "I saw you wrote on %s's LinkedIn that %s" % (investor, hook(p))
+        return "I saw you wrote on %s's LinkedIn that %s" % (target, hook(p))
     if p["type"] == "paper":
         return "I saw you co-authored '%s'%s with %s" % (
-            p["title"], _brackets(p["journal"], p["year"]), investor)
+            p["title"], _brackets(p["journal"], p["year"]), target)
     if p["type"] == "patent":
         return "I saw you are a co-inventor on '%s'%s with %s" % (
-            p["title"], _brackets(p["number"]), investor)
+            p["title"], _brackets(p["number"]), target)
     if p["type"] == "entry":
-        return "I saw your tie to %s's %s '%s'" % (investor, p["entry_kind"], p["title"])
+        return "I saw your tie to %s's %s '%s'" % (target, p["entry_kind"], p["title"])
     if p["role"] == "Co-founder":
-        return "I saw you co-founded %s with %s" % (p["company"], investor)
-    return "I saw you were on the team at %s with %s" % (p["company"], investor)
+        return "I saw you co-founded %s with %s" % (p["company"], target)
+    return "I saw you were on the team at %s with %s" % (p["company"], target)
 
 
 def strength(p):
@@ -190,7 +194,7 @@ def name_words(name):
 
 
 def same_person(a, b):
-    """Two rows of one investor are the same person if the first name's first 3 letters and the
+    """Two rows of one target are the same person if the first name's first 3 letters and the
     surname match; or a surname alone matches a full name; or one name's words are a subset of
     the other's; or they have the same LinkedIn /in/ slug."""
     slug = slug_of(a["az"]["link"])
@@ -212,7 +216,7 @@ def order(p):
 
 
 def route(passed):
-    """Sheet routing for the rows the A-Z check passed. Duplicates per investor, across both
+    """Sheet routing for the rows the A-Z check passed. Duplicates per target, across both
     sheets, are removed; kept is the row with a link, then the stronger, then the one with more
     evidence files. A row marked not checked always goes to Extras and is never removed as a
     duplicate. Returns (warm paths: with a verified link, extras: no link or not checked,
@@ -223,7 +227,7 @@ def route(passed):
                                        -len(files_of(p))))
     kept, duplicates = [], []
     for p in best_first:
-        twin = next((k for k in kept if k["investor"] == p["investor"] and same_person(k, p)), None)
+        twin = next((k for k in kept if k["target"] == p["target"] and same_person(k, p)), None)
         if twin:
             duplicates.append(dict(p, removed="duplicate of " + twin["name"]))
         else:
@@ -259,54 +263,126 @@ def flags(p):
 
 
 def sheet_rows(rows, part_rank):
-    """The rows of the Warm paths or the Extras sheet, every column filled by its rule."""
-    rank = ranks(rows, lambda p: p["investor"])
+    """The rows of the Warm paths or the Extras sheet, every column filled by its rule, one
+    decision maker after another."""
+    rank = ranks(rows, lambda p: p["target"])
     filled = []
-    for p in sorted(rows, key=lambda p: rank[id(p)]):       # stable: the investors' order stays
+    for p in sorted(rows, key=lambda p: rank[id(p)]):       # stable: the targets' order stays
         az, keys = p["az"], files_of(p)
         filled.append({
-            "investor_name": p["investor"], "firm": p.get("firm", ""), "rank": rank[id(p)],
+            "decision_maker": p["target"], "company": p.get("firm", ""), "role": p.get("target_role", ""),
+            "rank": rank[id(p)],
             "person": p["name"], "linkedin": az["link"], "warm_no_screen": True,
             "evidence_count": len(keys),
             "sources": p.get("tie") or p["type"] if p.get("source_part") == "raw_search" else p["type"],
             "flags": flags(p), "reason": az["reason"],
             "raw_keys": ",".join(key[:16] for key in keys), "linkedin_status": az["link_status"],
             "linkedin_reason": az["link_reason"], "source_part": p.get("source_part", "engine"),
-            "part_rank": part_rank[id(p)], "investor_key": slug_of(p["investor_linkedin"]),
+            "part_rank": part_rank[id(p)], "decision_maker_key": slug_of(p["target_linkedin"]),
             "tie": az["tie"], "personal_relationship": az["personal_relationship"],
             "project": az["project"], "hook": az["hook"], "opener": az["opener"],
             "strength": az["strength"]})
-    investors = list(dict.fromkeys(p["investor"] for p in rows))
-    return sorted(filled, key=lambda row: investors.index(row["investor_name"]))
+    targets = list(dict.fromkeys(p["target"] for p in rows))
+    return sorted(filled, key=lambda row: targets.index(row["decision_maker"]))
 
 
 def dropped_row(p, reason):
     """A removed row for the Dropped sheet: what the row had, and the reason."""
     keys = files_of(p)
-    return {"investor_name": p["investor"], "firm": p.get("firm", ""), "person": p["name"],
+    return {"decision_maker": p["target"], "company": p.get("firm", ""), "role": p.get("target_role", ""),
+            "person": p["name"],
             "evidence_count": len(keys) if keys else "", "sources": p.get("type", ""), "reason": reason,
             "raw_keys": ",".join(key[:16] for key in keys),
             "source_part": p.get("source_part", "engine"),
-            "investor_key": slug_of(p.get("investor_linkedin", "")),
-            "investor": p["investor"], "name": p["name"]}
+            "decision_maker_key": slug_of(p.get("target_linkedin", "")),
+            "target": p["target"], "name": p["name"]}
 
 
 def error_row(stopped):
-    """An investor stopped by an error, listed on the Dropped sheet."""
-    return dropped_row({"investor": stopped["investor"], "firm": stopped["firm"], "name": "",
-                        "investor_linkedin": stopped["investor_linkedin"]},
-                       "investor stopped by an error: " + stopped["error"])
+    """An target stopped by an error, listed on the Dropped sheet."""
+    return dropped_row({"target": stopped["target"], "firm": stopped["firm"], "name": "",
+                        "target_role": stopped.get("target_role", ""),
+                        "target_linkedin": stopped["target_linkedin"]},
+                       "decision maker stopped by an error: " + stopped["error"])
 
 
-def write_sheet(path, warm, extras, dropped):
-    """One spreadsheet, the same columns on each sheet: "Warm paths" (passed, with a verified
-    link), "Extras" (passed, no link) and "Dropped" (every removed row and the reason)."""
-    part_rank = ranks(warm + extras, lambda p: (p["investor"], p.get("source_part", "engine")))
+def by_company(filled, targets):
+    """Company order: the buyer list's, then any other company as it comes; within a company,
+    its decision makers in the list's order. Returns a sort key for a sheet row."""
+    companies, people = {}, {}
+    for t in targets:
+        companies.setdefault(t["firm"].lower(), len(companies))
+        people.setdefault((t["firm"].lower(), t["name"]), len(people))
+    for row in filled:
+        companies.setdefault(str(row.get("company", "")).lower(), len(companies))
+        people.setdefault((str(row.get("company", "")).lower(), row.get("decision_maker", "")), len(people))
+    return lambda row: (companies[str(row.get("company", "")).lower()],
+                        people[(str(row.get("company", "")).lower(), row.get("decision_maker", ""))])
+
+
+def extra_columns(targets):
+    """The buyer list's own other columns, in its order; one that has the name of an engine
+    column is shown as "input: <name>"."""
+    found = []
+    for t in targets:
+        for key in t.get("extra") or {}:
+            name = "input: " + key if key in COLUMNS or key in COMPANY_COLUMNS else key
+            if name not in found:
+                found.append(name)
+    return found
+
+
+def with_extras(row, by_person):
+    """The sheet row with the decision maker's own input columns."""
+    extra = by_person.get((str(row.get("company", "")).lower(), row.get("decision_maker", ""))) or {}
+    return dict(row, **{("input: " + k if k in COLUMNS or k in COMPANY_COLUMNS else k): v for k, v in extra.items()})
+
+
+def company_rows(warm_rows, extra_rows, targets):
+    """One row per buyer company: its decision makers, its warm paths by strength, its extras,
+    and the decision makers it has no warm path for yet."""
+    companies = {}
+    for t in targets:
+        c = companies.setdefault(t["firm"].lower(), {"company": t["firm"], "people": [], "warm": [], "extras": 0})
+        c["people"].append(t["name"])
+    for row in warm_rows + extra_rows:
+        c = companies.setdefault(str(row["company"]).lower(), {"company": row["company"], "people": [row["decision_maker"]],
+                                                               "warm": [], "extras": 0})
+        if row in warm_rows:
+            c["warm"].append(row)
+        else:
+            c["extras"] += 1
+    found = []
+    for c in companies.values():
+        reached = {row["decision_maker"] for row in c["warm"]}
+        found.append({"company": c["company"], "decision_makers": len(c["people"]), "warm_paths": len(c["warm"]),
+                      "strong": sum(1 for r in c["warm"] if r["strength"] == "strong"),
+                      "medium": sum(1 for r in c["warm"] if r["strength"] == "medium"),
+                      "weak": sum(1 for r in c["warm"] if r["strength"] == "weak"), "extras": c["extras"],
+                      "decision_makers_with_no_warm_path": ", ".join(n for n in c["people"] if n not in reached)})
+    return found
+
+
+def write_sheet(path, warm, extras, dropped, targets=()):
+    """One spreadsheet. "Warm paths" (passed, with a verified link), "Extras" (passed, no link)
+    and "Dropped" (every removed row and the reason) have the same columns, then the buyer
+    list's own other columns, grouped by company in the list's order. "By company" sums up
+    each buyer company."""
+    targets = list(targets)
+    part_rank = ranks(warm + extras, lambda p: (p["target"], p.get("source_part", "engine")))
+    by_person = {(t["firm"].lower(), t["name"]): t.get("extra") or {} for t in targets}
+    columns = COLUMNS + extra_columns(targets)
+    warm_rows, extra_rows = sheet_rows(warm, part_rank), sheet_rows(extras, part_rank)
     book = Workbook()
     book.remove(book.active)
-    for title, filled in zip(SHEETS, (sheet_rows(warm, part_rank), sheet_rows(extras, part_rank), dropped)):
+    for title, filled in zip(SHEETS, (warm_rows, extra_rows, dropped)):
         sheet = book.create_sheet(title)
-        sheet.append(COLUMNS)
-        for row in filled:
-            sheet.append([row.get(column, "") for column in COLUMNS])
+        sheet.append(columns)
+        for row in sorted(filled, key=by_company(filled, targets)):
+            row = with_extras(row, by_person)
+            sheet.append([row.get(column, "") for column in columns])
+    sheet = book.create_sheet(BY_COMPANY)
+    sheet.append(COMPANY_COLUMNS)
+    for row in company_rows(warm_rows, extra_rows, targets):
+        sheet.append([row[column] for column in COMPANY_COLUMNS])
     book.save(path)

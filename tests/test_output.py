@@ -12,7 +12,7 @@ from wpe3.monid import Store
 
 
 def person(name="Jane Doe", link="https://www.linkedin.com/in/jane-doe-1", link_from="step 6", **more):
-    base = {"investor": "Paul Kudlow", "investor_linkedin": "https://www.linkedin.com/in/paulkudlow",
+    base = {"target": "Paul Kudlow", "target_linkedin": "https://www.linkedin.com/in/paulkudlow",
             "name": name, "found_as": name, "sources": ["k1"], "link": link, "link_from": link_from,
             "type": "paper", "title": "Paper X", "journal": "Journal Y", "year": "2019", "number": "", "authors": 3}
     return dict(base, **more)
@@ -103,7 +103,7 @@ class Step10Templates(unittest.TestCase):
     def test_openers_read_naturally(self):
         rec = person(type="recommendation", quote="Paul is a great builder. He ships.", wrote="person")
         self.assertEqual(output.opener(rec), "I saw you wrote on Paul Kudlow's LinkedIn that Paul is a great builder.")
-        self.assertEqual(output.opener(dict(rec, wrote="investor", quote="Hing leads well.")),
+        self.assertEqual(output.opener(dict(rec, wrote="target", quote="Hing leads well.")),
                          "I saw Paul Kudlow wrote on your LinkedIn that Hing leads well.")
         self.assertEqual(output.opener(person()), "I saw you co-authored 'Paper X' (Journal Y, 2019) with Paul Kudlow")
         self.assertEqual(output.opener(person(type="patent", title="Method Z", number="US 8600826")),
@@ -156,18 +156,18 @@ class Step11FinalFile(unittest.TestCase):
         gone = output.dropped_row(dict(person("Omega Funds"), firm="TrendMD"), "a firm")
         output.write_sheet(path, [passed()], [passed("John Roe", link="")], [gone])
         book = load_workbook(path)
-        self.assertEqual(book.sheetnames, ["Warm paths", "Extras", "Dropped"])
+        self.assertEqual(book.sheetnames, ["Warm paths", "Extras", "Dropped", "By company"])
         self.assertEqual(output.COLUMNS, [
-            "investor_name", "firm", "rank", "person", "linkedin", "warm_no_screen", "evidence_count", "sources", "flags",
-            "reason", "raw_keys", "linkedin_status", "linkedin_reason", "source_part", "part_rank", "investor_key", "tie",
-            "personal_relationship", "project", "hook", "opener", "strength"])
-        for name in book.sheetnames:
+            "company", "decision_maker", "role", "rank", "person", "linkedin", "warm_no_screen", "evidence_count",
+            "sources", "flags", "reason", "raw_keys", "linkedin_status", "linkedin_reason", "source_part", "part_rank",
+            "decision_maker_key", "tie", "personal_relationship", "project", "hook", "opener", "strength"])
+        for name in output.SHEETS:
             self.assertEqual([c.value for c in book[name][1]], output.COLUMNS)
         self.assertEqual(self.table(book, "Warm paths"), [{
-            "investor_name": "Paul Kudlow", "firm": "TrendMD", "rank": 1, "person": "Jane Doe",
+            "company": "TrendMD", "decision_maker": "Paul Kudlow", "role": None, "rank": 1, "person": "Jane Doe",
             "linkedin": "https://www.linkedin.com/in/jane-doe-1", "warm_no_screen": True, "evidence_count": 1,
             "sources": "paper", "flags": None, "reason": None, "raw_keys": "k1", "linkedin_status": "verified",
-            "linkedin_reason": None, "source_part": "engine", "part_rank": 1, "investor_key": "paulkudlow",
+            "linkedin_reason": None, "source_part": "engine", "part_rank": 1, "decision_maker_key": "paulkudlow",
             "tie": "author", "personal_relationship": None, "project": "Paper X", "hook": "h", "opener": "I saw o",
             "strength": "strong"}])
         extra = self.table(book, "Extras")[0]
@@ -175,8 +175,8 @@ class Step11FinalFile(unittest.TestCase):
                          ("John Roe", None, "none", 1, 2))
         dropped = self.table(book, "Dropped")[0]
         self.assertEqual({k: v for k, v in dropped.items() if v is not None}, {
-            "investor_name": "Paul Kudlow", "firm": "TrendMD", "person": "Omega Funds", "reason": "a firm",
-            "evidence_count": 1, "sources": "paper", "raw_keys": "k1", "source_part": "engine", "investor_key": "paulkudlow"})
+            "company": "TrendMD", "decision_maker": "Paul Kudlow", "person": "Omega Funds", "reason": "a firm",
+            "evidence_count": 1, "sources": "paper", "raw_keys": "k1", "source_part": "engine", "decision_maker_key": "paulkudlow"})
 
     def test_a_row_goes_to_warm_paths_only_with_a_verified_link_else_to_extras(self):
         warm, extras, duplicates = output.route([passed(), passed("John Roe", link=""), passed("Ann Lee", link="")])
@@ -215,14 +215,14 @@ class Step11FinalFile(unittest.TestCase):
         self.assertEqual(gone(stronger), [("Jon Smith", "duplicate of Jonathan Smith")])
         files = [passed("Jon Smith", link=""), passed("Jonathan Smith", link="", files=["k2"])]
         self.assertEqual(gone(files), [("Jon Smith", "duplicate of Jonathan Smith")])
-        other_investor = [passed("Jon Smith"), passed("Jon Smith", investor="Bob Stone")]
-        self.assertEqual(gone(other_investor), [])           # per investor
+        other_target = [passed("Jon Smith"), passed("Jon Smith", target="Bob Stone")]
+        self.assertEqual(gone(other_target), [])           # per target
 
-    def test_rank_is_per_investor_within_each_sheet_by_strength_then_files_then_name(self):
+    def test_rank_is_per_target_within_each_sheet_by_strength_then_files_then_name(self):
         rows = [passed("Cy Young", strength="weak"), passed("Bo Chen", files=["k2"]), passed("Ann Lee"), passed("Al Poe"),
                 passed("Di Park", strength="medium", source_part="raw_search", type="team"),
-                passed("Ed Bow", investor="Bob Stone", strength="weak")]
-        part = output.ranks(rows, lambda p: (p["investor"], p["source_part"]))
+                passed("Ed Bow", target="Bob Stone", strength="weak")]
+        part = output.ranks(rows, lambda p: (p["target"], p["source_part"]))
         filled = {r["person"]: r for r in output.sheet_rows(rows, part)}
         self.assertEqual({n: r["rank"] for n, r in filled.items()},
                          {"Bo Chen": 1, "Al Poe": 2, "Ann Lee": 3, "Di Park": 4, "Cy Young": 5, "Ed Bow": 1})
@@ -249,11 +249,11 @@ class Step11FinalFile(unittest.TestCase):
         noted = passed(source_part="raw_search", note="previously dropped: a firm", strength="weak")
         self.assertEqual(output.flags(noted), "new from raw-file search; previously dropped: a firm; weak tie")
 
-    def test_an_investor_stopped_by_an_error_is_a_dropped_row(self):
-        row = output.error_row({"investor": "Bob Stone", "firm": "Stone Bio", "error": "RuntimeError('x')",
-                                "investor_linkedin": "https://www.linkedin.com/in/bobstone"})
-        self.assertEqual((row["investor_name"], row["firm"], row["person"], row["reason"], row["investor_key"]),
-                         ("Bob Stone", "Stone Bio", "", "investor stopped by an error: RuntimeError('x')", "bobstone"))
+    def test_an_target_stopped_by_an_error_is_a_dropped_row(self):
+        row = output.error_row({"target": "Bob Stone", "firm": "Stone Bio", "error": "RuntimeError('x')",
+                                "target_linkedin": "https://www.linkedin.com/in/bobstone"})
+        self.assertEqual((row["decision_maker"], row["company"], row["person"], row["reason"], row["decision_maker_key"]),
+                         ("Bob Stone", "Stone Bio", "", "decision maker stopped by an error: RuntimeError('x')", "bobstone"))
 
 
 class FinalAZCheck(unittest.TestCase):
@@ -365,13 +365,13 @@ class DeepSearchVerdict(unittest.TestCase):
         self.store.save("k1", None, None, {"output": {"text": (
             "Paul Kudlow built TrendMD with his colleague Grace Hopper (https://www.linkedin.com/in/grace-hopper-3). "
             "Roger S. McIntyre: https://www.linkedin.com/in/roger-mcintyre-uhn")}})
-        self.item = {"id": "d1", "kind": "deep", "file": self.store.path("k1"), "reply_text": "", "investors": [
-            {"investor": "Paul Kudlow", "warm_paths": [{"name": "Roger S. McIntyre", "linkedin": ""},
+        self.item = {"id": "d1", "kind": "deep", "file": self.store.path("k1"), "reply_text": "", "targets": [
+            {"target": "Paul Kudlow", "warm_paths": [{"name": "Roger S. McIntyre", "linkedin": ""},
                                                        {"name": "Jane Doe", "linkedin": "https://www.linkedin.com/in/jane-doe-1"}]}]}
-        self.missed = {"investor": "Paul Kudlow", "name": "Grace Hopper", "tie": "team", "file": self.store.path("k1"),
+        self.missed = {"target": "Paul Kudlow", "name": "Grace Hopper", "tie": "team", "file": self.store.path("k1"),
                        "quote": "his colleague Grace Hopper", "link": "https://www.linkedin.com/in/grace-hopper-3",
                        "link_quote": "Grace Hopper (https://www.linkedin.com/in/grace-hopper-3)"}
-        self.link = {"investor": "Paul Kudlow", "name": "roger s. mcintyre", "file": "k1.json",
+        self.link = {"target": "Paul Kudlow", "name": "roger s. mcintyre", "file": "k1.json",
                      "link": "https://www.linkedin.com/in/roger-mcintyre-uhn", "quote": "Roger S. McIntyre: https"}
 
     def ok(self, missed=(), links=()):
@@ -387,7 +387,7 @@ class DeepSearchVerdict(unittest.TestCase):
         self.assertFalse(self.ok([dict(self.missed, company="Turing Labs")]))    # not in the file
         self.assertFalse(self.ok([dict(self.missed, title="Paper Q")]))
         for wrong in (dict(self.missed, quote="his friend Grace Hopper"), dict(self.missed, quote="His Colleague Grace Hopper"),
-                      dict(self.missed, quote=""), dict(self.missed, file="k2.json"), dict(self.missed, investor="Bob Stone"),
+                      dict(self.missed, quote=""), dict(self.missed, file="k2.json"), dict(self.missed, target="Bob Stone"),
                       dict(self.missed, tie="friend"), dict(self.missed, name="Paul Kudlow"), dict(self.missed, name=" "),
                       dict(self.missed, link="https://www.linkedin.com/in/grace-hopper-4"),
                       dict(self.missed, link_quote="Grace Hopper's profile"), dict(self.missed, link="grace-hopper-3")):

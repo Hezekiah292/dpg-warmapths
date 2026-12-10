@@ -1,6 +1,8 @@
 """One command runs steps 1-11 by itself, with no question at any point:
-python -m wpe3 run --investors FILE --budget N --bell ISO --out DIR --calls DIR
---budget is the one cap on real Monid spend for the --out folder, across every start of the
+python -m wpe3 run --buyers FILE --budget N --bell ISO --out DIR --calls DIR
+--buyers is the list of decision makers at the companies that could buy the client's product
+(.json, .csv or .xlsx: name, company, LinkedIn link, and a role and any other columns, which
+come out again next to the warm paths). --budget is the one cap on real Monid spend for the --out folder, across every start of the
 run: a run started again carries on its spend (<out>/spent.jsonl) and never counts from $0.
 Reaching the cap stops paid calls only; the run finishes with what it has and writes its file.
 --calls is the one folder of saved replies, the same for every run, so a saved reply is
@@ -34,14 +36,14 @@ import threading
 import time
 from datetime import datetime
 
-from . import names, output
+from . import buyers, output
 from .engine import CONTINUE_BY_DEFAULT, Engine
 from .agents import AgentTasks
 from .links import LinkIndex
 from .monid import Budget, Client, Fatal, Monid, Stops, Store
 
 ENGINE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # the folder that holds wpe3/
-START_LINE = ("cd %s && MONID_API_KEY=<key> nohup python3 -m wpe3 supervise --investors FILE "
+START_LINE = ("cd %s && MONID_API_KEY=<key> nohup python3 -m wpe3 supervise --buyers FILE "
               "--budget 50 --bell ISO --out DIR --calls DIR "
               ">> DIR/supervise.log 2>&1 < /dev/null &" % ENGINE_DIR)
 CRON_LINE = "@reboot MONID_API_KEY=<key> %s/start_supervise.sh FILE 50 ISO DIR DIR" % ENGINE_DIR
@@ -57,18 +59,9 @@ def one_at_a_time(speak, lock):
     return locked
 
 
-def load_investors(path):
-    """Step 1: refuse names with titles, extra links or empty fields."""
-    with open(path, encoding="utf-8") as f:
-        rows = json.load(f)
-    clean, refused = [], []
-    for row in rows:
-        problem = names.input_problem(row)
-        if problem:
-            refused.append({"row": row, "refused": problem})
-        else:
-            clean.append({k: str(row[k]).strip() for k in ("name", "firm", "linkedin")})
-    return clean, refused
+def load_targets(path):
+    """Step 1: the buyer list's decision makers (buyers.load): (clean rows, refused rows)."""
+    return buyers.load(path)
 
 
 def code_fingerprint():
@@ -106,17 +99,17 @@ def progress(say, client, spend, store, hook, stop):
                store.count(), "; agents: " + agents_now if agents_now else ""))
 
 
-def run(investors_file, budget, bell, out, calls, monid=None, now=time.time, say=print,
-        sleep=time.sleep, agents_hook=None, fingerprint=code_fingerprint, sites=None):
+def run(targets_file, budget, bell, out, calls, monid=None, now=time.time, say=print,
+        sleep=time.sleep, agents_hook=None, fingerprint=code_fingerprint, sites=None, pitch=""):
     """Steps 1-11, with no question. Returns the path of the final file, or None when there is
     nothing to run. Raises Fatal when Monid refuses every call (a dead key or an empty balance)."""
     os.makedirs(out, exist_ok=True)
     say = one_at_a_time(say, threading.Lock())   # whole lines
-    investors, refused = load_investors(investors_file)                       # step 1
+    targets, refused = load_targets(targets_file)                       # step 1
     for r in refused:
         say("Refused: %s (%s)" % (r["row"].get("name") or "no name", r["refused"]))
-    if not investors:
-        say("No clean investor rows: nothing to run.")
+    if not targets:
+        say("No clean decision-maker rows: nothing to run.")
         return None
     store = Store(calls)
     log_lock = threading.Lock()
@@ -135,9 +128,10 @@ def run(investors_file, budget, bell, out, calls, monid=None, now=time.time, say
     started = {"at": now(), "budget": float(budget), "bell": float(bell), "code": fingerprint()}
     with open(os.path.join(out, "started.jsonl"), "a", encoding="utf-8") as f:
         f.write(json.dumps(started) + "\n")
-    say("%d investors, %d refused. Saved replies: %d in %s. Budget $%.2f is the cap for %s; $%.2f "
+    say("%d decision makers at %d companies, %d rows refused. Saved replies: %d in %s. Budget $%.2f is the cap for %s; $%.2f "
         "spent by earlier starts. Bell: %s. No question is asked: the run goes on by itself."
-        % (len(investors), len(refused), store.count(), store.folder, budget, out, spend.spent,
+        % (len(targets), len({t["firm"].lower() for t in targets}), len(refused), store.count(),
+           store.folder, budget, out, spend.spent,
            datetime.fromtimestamp(bell).astimezone()))
     client = Client(store, spend, Stops(log, CONTINUE_BY_DEFAULT), bell, monid or Monid(), now, log, sleep)
     client.check_run_list(say)                   # one free read: is Monid's run list as the lookup expects
@@ -146,32 +140,32 @@ def run(investors_file, budget, bell, out, calls, monid=None, now=time.time, say
     threading.Thread(target=progress, args=(say, client, spend, store, agents_hook, stop), daemon=True).start()
     try:
         engine = Engine(client, store, LinkIndex(), tasks, log, sleep, say=say, sites=sites)
-        engine.run(investors)                                                     # steps 2-8
+        engine.run(targets)                                                     # steps 2-8
         people = engine.deep_search()                                             # step 8b
         kept, removed = output.final_check(people, tasks, store)                  # step 9
         dropped = engine.dropped + [
             output.dropped_row(p, p["removed"] + ("; " + p["link_note"] if p.get("link_note") else ""))
             for p in removed]
-        passed, failed = output.az_check(kept, tasks, store)                      # the final A-Z check
+        passed, failed = output.az_check(kept, tasks, store, pitch)               # the final A-Z check
     finally:
         stop.set()
     warm, extras, duplicates = output.route(passed)
     dropped += [output.dropped_row(p, p["removed"]) for p in failed + duplicates]
     stopped = engine.errors()
     for s in stopped:
-        say("investor %s stopped by an error: %s" % (s["investor"], s["error"]))
+        say("decision maker %s stopped by an error: %s" % (s["target"], s["error"]))
     dropped += [output.error_row(s) for s in stopped]
-    say("%d warm paths and %d extras (no link) for %d investors; %d rows dropped (listed in the "
-        "Dropped sheet); %d links removed by the deep check; %d investors with no profile; %d "
-        "investors stopped by an error (listed in the Dropped sheet); %d calls sent again "
+    say("%d warm paths and %d extras (no link) for %d decision makers; %d rows dropped (listed in the "
+        "Dropped sheet); %d links removed by the deep check; %d decision makers with no profile; %d "
+        "decision makers stopped by an error (listed in the Dropped sheet); %d calls sent again "
         "(Monid's record showed no charge, or its run list had no such run). Spent $%.2f of $%.2f "
         "(overspend of $5 or less: %s)."
-        % (len(warm), len(extras), len({p["investor"] for p in warm + extras}), len(dropped),
+        % (len(warm), len(extras), len({p["target"] for p in warm + extras}), len(dropped),
            sum(1 for p in warm + extras if p.get("link_removed")), len(engine.no_profile),
            len(stopped), client.resent, spend.spent, spend.cap,
            "TRUE" if spend.spent - spend.cap <= 5 else "FALSE"))
     path = os.path.join(out, "warm_paths.xlsx")
-    output.write_sheet(path, warm, extras, dropped)                            # step 11
+    output.write_sheet(path, warm, extras, dropped, targets)                   # step 11
     say("Final file: " + path)
     return path
 
@@ -250,7 +244,8 @@ def main(argv=None):
         command = commands.add_parser(name, epilog=None if name == "run" else (
             "To start it by itself when the machine or the session starts, start_supervise.sh runs: "
             + START_LINE + " The crontab line: " + CRON_LINE))
-        command.add_argument("--investors", required=True)
+        command.add_argument("--buyers", "--targets", "--investors", dest="targets", required=True,
+                             help="the decision makers: .json, .csv or .xlsx with name, company, LinkedIn link")
         command.add_argument("--budget", required=True, type=float)
         command.add_argument("--bell", required=True, type=bell_time)
         command.add_argument("--out", required=True)
@@ -258,6 +253,7 @@ def main(argv=None):
         command.add_argument("--agents", type=int, default=20, help="agents at once (default 20)")
         command.add_argument("--agent-model", default="opus", help="model of the agents (default opus)")
         command.add_argument("--claude", default="claude", help="the Claude Code command (default claude)")
+        command.add_argument("--pitch", default="", help="one line on what the client offers, for the openers")
         command.add_argument("--sites", help="step 7 site searches, comma separated (default: press "
                              "releases, podcasts and speaker pages)")
         command.add_argument("--agents-outside", action="store_true",
@@ -277,7 +273,8 @@ def main(argv=None):
     hook = launcher_for(args)
     try:
         sites = [s.strip() for s in args.sites.split(",") if s.strip()] if args.sites else None
-        path = run(args.investors, args.budget, args.bell, args.out, args.calls, agents_hook=hook, sites=sites)
+        path = run(args.targets, args.budget, args.bell, args.out, args.calls, agents_hook=hook, sites=sites,
+                   pitch=args.pitch)
     except Fatal as why:
         print("STOPPED: %s" % why, flush=True)
         sys.exit(MONID_REFUSES)

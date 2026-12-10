@@ -66,7 +66,7 @@ def strings_with_item(data, item=None):
             yield from strings_with_item(value, item)
 
 
-# ---- step 2: the investor's profile ------------------------------------------------------
+# ---- step 2: the target's profile ------------------------------------------------------
 
 def first_last_companies(output):
     """From the anyapi profile reply: first name, last name, current company links or names."""
@@ -81,12 +81,33 @@ def first_last_companies(output):
     return None
 
 
-def own_profile(output, investor_link):
-    """Only the profile whose link is the investor's own is read."""
+def own_profile(output, target_link):
+    """Only the profile whose link is the target's own is read."""
     for d in dicts_in(output):
-        if isinstance(d.get("linkedinUrl"), str) and slug_of(d["linkedinUrl"]) == slug_of(investor_link):
+        if isinstance(d.get("linkedinUrl"), str) and slug_of(d["linkedinUrl"]) == slug_of(target_link):
             return d
     return None
+
+
+WORK_HISTORY = 12        # past and current jobs given to the search agent
+
+
+def work_history(profile):
+    """The decision maker's jobs from their own profile, as the reply writes them: company,
+    title and dates, newest first; at most WORK_HISTORY. Nothing is filled in."""
+    jobs = []
+    for job in (profile or {}).get("experience") or []:
+        if not isinstance(job, dict):
+            continue
+        company = job.get("companyName") or job.get("company") or ""
+        title = job.get("position") or job.get("title") or ""
+        dates = job.get("duration") or job.get("dateRange") or " - ".join(
+            str(job[k].get("text") or job[k].get("year") or "") if isinstance(job.get(k), dict) else str(job.get(k) or "")
+            for k in ("startDate", "endDate") if job.get(k))
+        if isinstance(company, str) and company.strip():
+            jobs.append({"company": company.strip(), "title": title.strip() if isinstance(title, str) else "",
+                         "dates": dates.strip() if isinstance(dates, str) else ""})
+    return jobs[:WORK_HISTORY]
 
 
 def recommendations(profile):
@@ -99,7 +120,7 @@ def recommendations(profile):
                 link = rec.get(who + "Link")
                 found.append({"name": rec[who].strip(), "link": link if isinstance(link, str) else "",
                               "quote": quote if isinstance(quote, str) else "",
-                              "wrote": "person" if who == "givenBy" else "investor",
+                              "wrote": "person" if who == "givenBy" else "target",
                               "around": json.dumps(rec, ensure_ascii=False)})
     return found
 
@@ -124,7 +145,7 @@ def entries(profile):
 
 # ---- names from structured fields --------------------------------------------------------
 
-def listed_names(output, investor):
+def listed_names(output, target):
     """Names in author lists, inventor lists, team lists and "co-founded with".
     Returns dicts: found (the name as written), field, size (of its list; 0 when the list is
     cut short or says "et al", so its size is unknown), company, domain, and around (the
@@ -145,17 +166,17 @@ def listed_names(output, investor):
             listed, whole = _split(m.group(2))
             found += [_hit(n, field, len(listed) if whole else 0, around) for n in listed]
         for m in COFOUNDED.finditer(text):
-            if _investor_did_it(text, m.start(), investor):
+            if _target_did_it(text, m.start(), target):
                 listed, _ = _split(m.group(2))
                 found += [_hit(n, "cofounder", 0, around, (m.group(1) or "").strip()) for n in listed]
     return found
 
 
-def _investor_did_it(text, at, investor):
-    """Is the investor's name in the same sentence, before "co-founded"?"""
+def _target_did_it(text, at, target):
+    """Is the target's name in the same sentence, before "co-founded"?"""
     sentence = re.split(r"[.!?\n]\s", text[:at])[-1]
     said = set(re.findall(r"[^\W\d_]+", norm(sentence)))
-    parts = [w for w in re.findall(r"[^\W\d_]+", norm(investor)) if len(w) > 1]
+    parts = [w for w in re.findall(r"[^\W\d_]+", norm(target)) if len(w) > 1]
     return bool(parts) and all(w in said for w in parts)
 
 
@@ -211,14 +232,14 @@ def _split(text):
 
 # ---- step 7: the pages to read -----------------------------------------------------------
 
-def page_links(output, investor, title=""):
-    """The links of the search hits that name the investor, or (with a title) the hits whose
+def page_links(output, target, title=""):
+    """The links of the search hits that name the target, or (with a title) the hits whose
     own text holds every word of the profile entry's title."""
     if title:
         words = {w for w in re.findall(r"[^\W\d_]+", norm(title)) if len(w) > 3}
         if len(words) < 3:
             return []                            # too short a title to tell its pages apart
-    parts = [w for w in re.findall(r"[^\W\d_]+", norm(investor)) if len(w) > 1]
+    parts = [w for w in re.findall(r"[^\W\d_]+", norm(target)) if len(w) > 1]
     found = []
     for d in dicts_in(output):
         link = next((d[k] for k in ("link", "url", "href")

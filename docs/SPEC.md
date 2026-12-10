@@ -1,5 +1,7 @@
 # Warm Path Engine v3 — the user's spec (8 Dec 2026), verbatim steps
 
+> For DPG (buyers, unattended), see `docs/DPG.md`: it says where the engine now differs from this spec.
+
 Each agent step becomes a fixed code rule. When a rule isn't sure, the row is dropped or flagged for the user; code never guesses.
 
 1. Clean the input: code refuses names with titles, extra links or empty fields.

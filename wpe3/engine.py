@@ -1,6 +1,6 @@
-"""Steps 2-8. Every investor goes through the steps on its own, all investors at once, and all
-its calls go out at once: nothing waits for another investor but step 5, which reads every
-investor's replies and so waits for them. An investor pauses only for the agents' name review
+"""Steps 2-8. Every target goes through the steps on its own, all targets at once, and all
+its calls go out at once: nothing waits for another target but step 5, which reads every
+target's replies and so waits for them. An target pauses only for the agents' name review
 and searches; its names are approved by default. Then step 8b, the raw-file deep search."""
 import threading
 import time
@@ -35,8 +35,8 @@ INDUSTRY_SITES = ["prnewswire.com", "businesswire.com", "globenewswire.com", "po
 CONTINUE_BY_DEFAULT = {tool_id(t) for t in (PROFILE, HARVEST, GOOGLE, AI_OVERVIEW, AI_MODE, DUCKDUCKGO,
                                             APOLLO, SALES_NAVIGATOR, PERSON_PROFILE, YOUTUBE, PAGE, PAGE_2)}
 
-LINKED_STOP = 30         # 30 linked per investor stops link-finding for that investor
-FEW_WARM_PATHS = 9       # investors with 9 or fewer warm paths get the other sources
+LINKED_STOP = 30         # 30 linked per target stops link-finding for that target
+FEW_WARM_PATHS = 9       # targets with 9 or fewer warm paths get the other sources
 ENTRY_WORD = {"paper": "publication", "patent": "patent", "project": "project", "award": "award"}
 AI_MODE_QUESTION = ('Who are the people involved in the {kind} {title} with {name}? List '
                     "co-authors, co-inventors, collaborators, the people it is about or dedicated to, who "
@@ -76,28 +76,28 @@ class Engine:
         self.client, self.store, self.index, self.tasks = client, store, index, tasks
         self.log, self.sleep = log, sleep
         self.between_steps = between_steps       # where a mid-run code change may be applied
-        self.no_profile = []                     # investors whose own profile was not found
+        self.no_profile = []                     # targets whose own profile was not found
         self.dropped = []                        # every removed row, with the reason
         self.approved = 0                        # names approved (by default) so far
         self.indexed = set()                     # the replies step 5 has read
-        self.asked_for = {}                      # reply key -> the investors it was asked for
-        self.entry_of = {}                       # (reply key, investor) -> the entry searched
+        self.asked_for = {}                      # reply key -> the targets it was asked for
+        self.entry_of = {}                       # (reply key, target) -> the entry searched
         self.lock = threading.Lock()
         self.say = say
-        self.agents = agents.AGENTS              # the agents one investor's step is split over
+        self.agents = agents.AGENTS              # the agents one target's step is split over
         self.sites = list(INDUSTRY_SITES if sites is None else sites)    # step 7 site searches
 
     def run(self, rows):
-        """Steps 2-8, every investor at once; returns the approved people of every investor
-        that was not stopped by an error. An investor stopped by an error is run again once,
+        """Steps 2-8, every target at once; returns the approved people of every target
+        that was not stopped by an error. An target stopped by an error is run again once,
         by itself, after the others finish: its saved replies and agent verdicts are reused.
         Stopped again, it stays in errors()."""
-        investors = [dict(row, seen=set(), linked=0, people=[], error=None,
+        targets = [dict(row, seen=set(), linked=0, people=[], error=None,
                           profiled=threading.Event(), searched=threading.Event()) for row in rows]
-        self.investors = investors
-        self.agents = max(1, agents.AGENTS // len(investors))    # 20 in all, the investors at once
-        at_once([lambda n=n, inv=inv: self.logged_steps(inv, n) for n, inv in enumerate(investors, 1)])
-        again = [(n, inv) for n, inv in enumerate(investors, 1) if inv["error"]]
+        self.targets = targets
+        self.agents = max(1, agents.AGENTS // len(targets))    # 20 in all, the targets at once
+        at_once([lambda n=n, inv=inv: self.logged_steps(inv, n) for n, inv in enumerate(targets, 1)])
+        again = [(n, inv) for n, inv in enumerate(targets, 1) if inv["error"]]
         if again:                                # the same batches: their verdicts are reused
             for n, inv in again:
                 self.start_again(inv)
@@ -106,10 +106,10 @@ class Engine:
         return self.people()
 
     def late_links(self):
-        """Step 5 again, free, once every investor is done: a person still with no link gets
-        the one the other investors' later replies gave. No step waits for those replies
+        """Step 5 again, free, once every target is done: a person still with no link gets
+        the one the other targets' later replies gave. No step waits for those replies
         (user, 9 Dec), so this read comes at the end instead."""
-        for inv in self.investors:
+        for inv in self.targets:
             if inv["error"]:
                 continue
             for p in inv["people"]:
@@ -120,41 +120,41 @@ class Engine:
                 link, key = self.index.one_link_with_reply(p["name"])
                 if link:
                     self.linked(inv, p, link, "step 5", [key])
-                    self.log("step 5 late link", investor=inv["name"], name=p["name"], link=link)
+                    self.log("step 5 late link", target=inv["name"], name=p["name"], link=link)
 
     def people(self):
-        return [p for inv in self.investors if not inv["error"] for p in inv["people"]]
+        return [p for inv in self.targets if not inv["error"] for p in inv["people"]]
 
     def errors(self):
-        """The investors stopped by an error (also on their second run), each with the error."""
-        return [{"investor": inv["name"], "firm": inv["firm"], "investor_linkedin": inv["linkedin"],
-                 "error": inv["error"]} for inv in self.investors if inv["error"]]
+        """The targets stopped by an error (also on their second run), each with the error."""
+        return [{"target": inv["name"], "firm": inv["firm"], "target_linkedin": inv["linkedin"],
+                 "target_role": inv.get("role", ""), "error": inv["error"]} for inv in self.targets if inv["error"]]
 
     def start_again(self, inv):
-        """Forget what the stopped run of this investor found; its saved replies stay."""
-        self.log("investor run again after an error", investor=inv["name"], error=inv["error"])
-        self.say("investor %s is run again once after its error" % inv["name"])
+        """Forget what the stopped run of this target found; its saved replies stay."""
+        self.log("target run again after an error", target=inv["name"], error=inv["error"])
+        self.say("target %s is run again once after its error" % inv["name"])
         with self.lock:
             self.approved -= len(inv["people"])
-            self.dropped = [d for d in self.dropped if d["investor"] != inv["name"]]
+            self.dropped = [d for d in self.dropped if d["target"] != inv["name"]]
             self.no_profile = [name for name in self.no_profile if name != inv["name"]]
         inv.update(seen=set(), linked=0, people=[], error=None)
 
     def logged_steps(self, inv, n):
-        """An investor's error is logged and printed at once; the other investors finish.
-        Only an error stops just the investor: a restart or an interrupt stops the run."""
+        """An target's error is logged and printed at once; the other targets finish.
+        Only an error stops just the target: a restart or an interrupt stops the run."""
         try:
             self.steps(inv, n)
         except Exception as error:
             inv["error"] = repr(error)
-            self.log("investor stopped by an error", investor=inv["name"], error=repr(error))
-            self.say("investor %s stopped by an error: %r" % (inv["name"], error))
-        finally:                                  # no more replies from this investor to wait for
+            self.log("target stopped by an error", target=inv["name"], error=repr(error))
+            self.say("target %s stopped by an error: %r" % (inv["name"], error))
+        finally:                                  # no more replies from this target to wait for
             inv["profiled"].set()
             inv["searched"].set()
 
     def steps(self, inv, n):
-        """Steps 2-8 for one investor, the n-th: each step starts as soon as this investor's
+        """Steps 2-8 for one target, the n-th: each step starts as soon as this target's
         own step before it is done. Its agent tasks have their own folders, named with n."""
         found = self.profile_people(inv)                                          # 2, 3
         inv["profiled"].set()
@@ -196,10 +196,10 @@ class Engine:
                     continue
                 other = source and limited >= RATE_LIMIT_TRIES and switch_to(tool, tool_input)
                 if other:                                          # still rate limited: the other tool
-                    self.log("tool switched", investor=inv["name"], tool=tool.endpoint,
+                    self.log("tool switched", target=inv["name"], tool=tool.endpoint,
                              to=other[0].endpoint, why=str(limit))
                     return self.call(inv, other[0], other[1], source)
-                self.log("call not made", investor=inv["name"], tool=tool.endpoint, why=str(limit))
+                self.log("call not made", target=inv["name"], tool=tool.endpoint, why=str(limit))
                 return None
             except NoCall as why:
                 # Tried again, then switched, on a refusal while busy: any 5xx, a 408 or a 425.
@@ -218,17 +218,17 @@ class Engine:
                 dropped = tool == GOOGLE and "not sent again" in str(why)
                 other = (busy or dropped) and switch_to(tool, tool_input)
                 if other:                                          # still refused: the other tool
-                    self.log("tool switched", investor=inv["name"], tool=tool.endpoint,
+                    self.log("tool switched", target=inv["name"], tool=tool.endpoint,
                              to=other[0].endpoint, why=str(why))
                     return self.call(inv, other[0], other[1], source)
-                self.log("call not made", investor=inv["name"], tool=tool.endpoint, why=str(why))
+                self.log("call not made", target=inv["name"], tool=tool.endpoint, why=str(why))
                 return None
             self.raw_file(reply.key, inv)
             return Called(reply.key, reply.output, reply.sent, tool)
 
     def raw_file(self, key, inv):
         """Step 5 reads links from all the saved replies of this run, whoever they were asked
-        for; step 8b needs to know for which investors each reply was asked."""
+        for; step 8b needs to know for which targets each reply was asked."""
         with self.lock:
             new = key not in self.indexed
             self.indexed.add(key)
@@ -252,8 +252,9 @@ class Engine:
 
     def profile_people(self, inv):
         profile, reply = self.own_profile(inv)
+        inv["work_history"] = people.work_history(profile)    # for the step 7 search agent
         if not profile:
-            self.log("no profile", investor=inv["name"])
+            self.log("no profile", target=inv["name"])
             with self.lock:
                 self.no_profile.append(inv["name"])
             return together([])
@@ -283,8 +284,8 @@ class Engine:
             body["currentCompanies"] = companies
         reply = self.call(inv, HARVEST, {"body": body})
         profile = people.own_profile(reply.output, inv["linkedin"]) if reply else None
-        # The full company filter found no one: try only the investor's own firm, then the name
-        # alone; the given link still decides which result is the investor.
+        # The full company filter found no one: try only the target's own firm, then the name
+        # alone; the given link still decides which result is the target.
         word = (inv.get("firm") or "").split()[0].lower() if (inv.get("firm") or "").split() else ""
         firm_only = [c for c in companies if word and word in c.lower()]
         retries = ([firm_only] if firm_only and firm_only != companies else []) + ([None] if companies else [])
@@ -323,7 +324,7 @@ class Engine:
     def search(self, inv, tool, tool_input, entry=None):
         """One search or page read. Its find: the people code reads from the reply's author,
         inventor and team lists and "co-founded with"; the reply itself, whose full text goes
-        to the name-review agents; and the links of its hits that name the investor."""
+        to the name-review agents; and the links of its hits that name the target."""
         reply = self.call(inv, tool, tool_input)
         if not reply:
             return together([])
@@ -371,12 +372,12 @@ class Engine:
                 "journal": known["journal"], "year": known["year"], "number": known["number"]}, None
 
     def person(self, inv, found_as, reply_key, around):
-        return {"investor": inv["name"], "firm": inv["firm"], "investor_linkedin": inv["linkedin"],
-                "name": found_as, "found_as": found_as, "sources": [reply_key], "around": around,
+        return {"target": inv["name"], "firm": inv["firm"], "target_linkedin": inv["linkedin"],
+                "target_role": inv.get("role", ""), "name": found_as, "found_as": found_as, "sources": [reply_key], "around": around,
                 "link": "", "link_from": "", "link_sources": [], "source_part": "engine"}
 
     def repeats(self, inv, found):
-        """How many of these names were already found for this investor in this run."""
+        """How many of these names were already found for this target in this run."""
         with self.lock:
             keys = [names.norm(p["found_as"]) for p in found]
             again = sum(1 for k in keys if k in inv["seen"])
@@ -386,8 +387,8 @@ class Engine:
     # ---- steps 4 and 8: the agents' name review; the names are approved by default --------
 
     def review(self, inv, found, step):
-        """Agents review the names code read for one investor and pull more names from the
-        full replies; the names are approved by default and join the investor. Returns the
+        """Agents review the names code read for one target and pull more names from the
+        full replies; the names are approved by default and join the target. Returns the
         newly approved people."""
         group = merge(found["people"], inv["people"])
         pulled = self.agent_review(inv, group, found["replies"], step)
@@ -400,10 +401,10 @@ class Engine:
         logged."""
         if listed:
             lines = ["Names for %s:" % inv["name"]]
-            lines += ["%3d. %s, for %s (%s)" % (i, p["name"], p["investor"], p["type"])
+            lines += ["%3d. %s, for %s (%s)" % (i, p["name"], p["target"], p["type"])
                       for i, p in enumerate(listed, 1)]
             self.say("\n".join(lines + ["Approved by default."]))
-            self.log("names approved by default", investor=inv["name"], names=[p["name"] for p in listed])
+            self.log("names approved by default", target=inv["name"], names=[p["name"] for p in listed])
         inv["people"] += listed
         with self.lock:
             self.approved += len(listed)
@@ -413,13 +414,13 @@ class Engine:
         to the agents, and so does the full text of every reply of steps 3 and 7. Returns the
         people the agents pulled from the replies themselves."""
         to_review = [p for p in group if p["link_from"] != "recommendation"]
-        items = [{"id": "n%d" % i, "kind": "name", "investor": p["investor"],
-                  "investor_linkedin": p["investor_linkedin"], "name_as_found": p["found_as"],
+        items = [{"id": "n%d" % i, "kind": "name", "target": p["target"],
+                  "target_linkedin": p["target_linkedin"], "name_as_found": p["found_as"],
                   "source_type": p["type"], "title": p.get("title", ""), "reply_text": p["around"],
                   "reply_file": self.store.path(p["sources"][0])} for i, p in enumerate(to_review, 1)]
         texts = list(dict(reversed(replies)).items())
-        full = [{"id": "f%d" % i, "kind": "reply", "investor": inv["name"],
-                 "investor_linkedin": inv["linkedin"],
+        full = [{"id": "f%d" % i, "kind": "reply", "target": inv["name"],
+                 "target_linkedin": inv["linkedin"],
                  "entry": entry["title"] if entry else "", "reply_text": self.store.text(key),
                  "reply_file": self.store.path(key)} for i, (key, entry) in enumerate(texts, 1)]
         verdicts = self.tasks.ask(step, agents.NAME_REVIEW, items + full, agents.review_verdict,
@@ -466,13 +467,13 @@ class Engine:
     # ---- steps 5, 6 and 8: links ---------------------------------------------------------
 
     def find_links(self, inv, found, replies_in):
-        """Step 5 reads the replies of every investor saved so far and goes on at once: it
-        does not wait for the other investors' replies (user, 9 Dec: no step waits; what is
+        """Step 5 reads the replies of every target saved so far and goes on at once: it
+        does not wait for the other targets' replies (user, 9 Dec: no step waits; what is
         ready goes on to the next step)."""
         with self.lock:                                   # links the replies gave themselves
             inv["linked"] += sum(1 for p in found if p["link"])
             read = len(self.indexed)
-        self.log("step 5 read saved replies", investor=inv["name"], replies=read)
+        self.log("step 5 read saved replies", target=inv["name"], replies=read)
         for p in found:                                   # step 5: the raw files, free
             if inv["linked"] >= LINKED_STOP:
                 break
@@ -481,7 +482,7 @@ class Engine:
                 self.linked(inv, p, link, "step 5", [key])
         for p in found:                                   # a name no agent reviewed: no paid lookup
             if not p["link"] and p.get("not_checked"):
-                self.log("step 6 skipped: the name is not checked", investor=inv["name"], name=p["name"])
+                self.log("step 6 skipped: the name is not checked", target=inv["name"], name=p["name"])
         at_once([lambda p=p: self.paid_link(inv, p) for p in found
                  if not p["link"] and not p.get("not_checked")])
 
@@ -497,7 +498,7 @@ class Engine:
         lookups.append((SALES_NAVIGATOR, {"body": {"query": p["name"]}}))
         for tool, tool_input in lookups:
             if inv["linked"] >= LINKED_STOP:
-                self.log("link-finding stopped at 30 linked", investor=inv["name"], name=p["name"])
+                self.log("link-finding stopped at 30 linked", target=inv["name"], name=p["name"])
                 return
             reply = self.call(inv, tool, tool_input, source=False)   # rate limit: the next tool
             if not reply:
@@ -519,14 +520,14 @@ class Engine:
         that no later step brings it back. None when the profile could not be fetched."""
         reply = self.call(inv, PERSON_PROFILE, {"body": {"username": link}}, source=False)
         if not reply:
-            self.log("link not checked", investor=inv["name"], name=p["name"], link=link)
+            self.log("link not checked", target=inv["name"], name=p["name"], link=link)
             return None
         same = links.same_person(evidence, reply.output)
         self.counted(reply, 1 if same else 0)
         if not same:
             with self.lock:
                 p.setdefault("rejected_links", []).append(link)
-            self.log("link removed: a namesake", investor=inv["name"], name=p["name"], link=link)
+            self.log("link removed: a namesake", target=inv["name"], name=p["name"], link=link)
         return same
 
     def linked(self, inv, p, link, step, reply_keys):
@@ -539,8 +540,9 @@ class Engine:
     # ---- step 7: other sources -----------------------------------------------------------
 
     def searches_for(self, inv, step):
-        """An agent writes what to search for the investor. Searches are never in quotes."""
-        item = {"id": "i1", "investor": inv["name"], "firm": inv["firm"], "linkedin": inv["linkedin"]}
+        """An agent writes what to search for the target. Searches are never in quotes."""
+        item = {"id": "i1", "target": inv["name"], "company": inv["firm"], "role": inv.get("role", ""),
+                "linkedin": inv["linkedin"], "work_history": inv.get("work_history", [])}
         verdicts = self.tasks.ask(step, agents.SEARCHES, [item], agents.searches_verdict,
                                   missing=agents.no_searches)
         bare = [no_quotes(q) for q in verdicts["i1"]["searches"]]
@@ -549,7 +551,7 @@ class Engine:
     def other_sources(self, inv, searches):
         """Step 7: the agent's searches on Google, AI Overview, AI Mode and DuckDuckGo, a
         YouTube search, the industry site searches, then a read of every page those web and
-        industry hits link to when the hit names the investor."""
+        industry hits link to when the hit names the target."""
         name = no_quotes(inv["name"])
         calls = []
         for q in searches:
@@ -572,15 +574,15 @@ class Engine:
 
     def deep_search(self):
         """After step 8, before the final checks: up to 20 agents read every saved reply of
-        this run (its file, not its text, is in the batch), each with the investors it was
+        this run (its file, not its text, is in the batch), each with the targets it was
         asked for and their current warm paths, for missed people and for LinkedIn links. A
         missed person goes through facts() with whatever fields the verdict carries and joins
-        its investor, approved by default, unless the investor has that name already. Step 8b
+        its target, approved by default, unless the target has that name already. Step 8b
         makes no call (user, 9 Dec: as in an earlier client run): links come only from the raw files,
         as the agents quote them. A quoted link for a row without a link is a candidate for
         the final A-Z check, which verifies it; a name with no quoted link gets no link
         search and goes to Extras. Returns all the people."""
-        good = {inv["name"]: inv for inv in self.investors if not inv["error"]}
+        good = {inv["name"]: inv for inv in self.targets if not inv["error"]}
         items, keys = [], {}
         for key in sorted(self.asked_for):
             asked = [good[name] for name in good if name in self.asked_for[key]]
@@ -588,8 +590,8 @@ class Engine:
                 continue
             item = {"id": "d%d" % (len(items) + 1), "kind": "deep", "file": self.store.path(key),
                     "key": "deep %s for %s" % (key, "; ".join(inv["name"] for inv in asked)),
-                    "investors": [{"investor": inv["name"], "investor_linkedin": inv["linkedin"],
-                                   "firm": inv["firm"],
+                    "targets": [{"target": inv["name"], "target_linkedin": inv["linkedin"],
+                                   "company": inv["firm"],
                                    "entry": (self.entry_of.get((key, inv["name"])) or {}).get("title", ""),
                                    "warm_paths": [{"name": p["name"], "linkedin": p["link"]}
                                                   for p in inv["people"]]} for inv in asked]}
@@ -598,11 +600,11 @@ class Engine:
         verdicts = self.tasks.ask(agents.DEEP_STEP, agents.DEEP_SEARCH, items, agents.deep_search_verdict,
                                   agents.AGENTS, refused_agents=set(), missing=agents.no_finding)
         missed = {name: [] for name in good}
-        candidates = {}                          # (investor, name) -> [(link, reply key)]
+        candidates = {}                          # (target, name) -> [(link, reply key)]
         for item in items:
             key, verdict = keys[item["id"]], verdicts[item["id"]]
             for said in verdict["missed"]:
-                inv = good[said["investor"]]
+                inv = good[said["target"]]
                 p = self.person(inv, " ".join(said["name"].split()), key, said["quote"])
                 hit = {"field": said["tie"], "company": " ".join(said.get("company", "").split()), "size": 0}
                 facts, _ = self.facts(hit, self.entry_of.get((key, inv["name"])), whatever=True)
@@ -615,11 +617,11 @@ class Engine:
             for said in verdict["missed"] + verdict["links"]:
                 if said.get("link"):
                     link = links.canonical_of(said["link"])
-                    candidates.setdefault((said["investor"], names.norm(" ".join(said["name"].split()))),
+                    candidates.setdefault((said["target"], names.norm(" ".join(said["name"].split()))),
                                           []).append((link, key))
         for name, inv in good.items():
             was_dropped = {names.norm(d["name"]): d["reason"] for d in reversed(self.dropped)
-                           if d["investor"] == name}
+                           if d["target"] == name}
             new = merge(missed[name], inv["people"])
             for p in new:
                 if names.norm(p["name"]) in was_dropped:
@@ -640,7 +642,7 @@ class Engine:
         found = [(link, key) for link, key in found if people.slug_of(link) not in rejected]
         p["candidate_links"] = sorted({link.lower(): link for link, _ in found}.values())
         p["link_sources"] = sorted({key for _, key in found})
-        self.log("step 8b: quoted links are candidates for the A-Z check", investor=inv["name"],
+        self.log("step 8b: quoted links are candidates for the A-Z check", target=inv["name"],
                  name=p["name"], links=p["candidate_links"])
 
 
@@ -674,8 +676,8 @@ def no_quotes(search):
 
 
 def merge(found, already=()):
-    """One row per person and investor: the first find wins, later finds add their source
-    replies. A name the investor already has is not listed again."""
+    """One row per person and target: the first find wins, later finds add their source
+    replies. A name the target already has is not listed again."""
     by_name = {names.norm(p["name"]): p for p in already}
     new = []
     for p in found:

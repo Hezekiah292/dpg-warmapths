@@ -18,21 +18,25 @@ STALL_SECONDS = 1200     # a batch whose verdict file has not appeared or grown 
 AS_YOU_GO = "Write your verdict file after each item, not only at the end."     # in every task text
 REPLACEMENTS = 3         # a stalled batch is issued again for a fresh agent up to 3 times
 
-NAME_REVIEW = (
+BUYER = ("The target is a decision maker at a company that could buy the client's product (target, "
+         "with company and role where given). A warm path is a real person with a real tie to the "
+         "target who could introduce the client. ")
+NAME_REVIEW = BUYER + (
     'Name review. There are two kinds of item. An item of kind "name" is a name code read from '
     "a structured list: read its reply text (the full reply is in reply_file). Delete junk: "
-    "anything that is not one real person tied to the investor, and the investor's own name. "
+    "anything that is not one real person tied to the target, and the target's own name. "
     "Expand initials to the full name only from the reply text; never guess. Confirm the tie to "
-    "the investor with an exact quote copied from one field of the reply. Verdict: "
+    "the target with an exact quote copied from one field of the reply. Verdict: "
     '{"id", "verdict": "keep" or "delete", "name": the full name (keep), "quote": the exact '
     'quote (keep), "reason": why (delete)}. An item of kind "reply" is the full text of one '
-    "reply: pull from it the names of the real people tied to the investor yourself, each as it "
+    "reply: pull from it the names of the real people tied to the target yourself, each as it "
     "is written in the reply and each with an exact quote copied from one field of the reply. "
-    "Also pull, for a reply about one of the investor's profile entries (entry), the people "
+    "Also pull, for a reply about one of the target's profile entries (entry), the people "
     'the entry is about, dedicated to or published by (tie "subject"), and who gave, judged or '
     'funded the award or fellowship (tie "award"). '
-    'Never the investor, never a guess. Verdict: {"id", "names": [{"name", "quote", "tie": '
-    '"author", "inventor", "cofounder", "team", "subject" or "award", "company": the company as the reply writes '
+    'Never the target, never a guess. Verdict: {"id", "names": [{"name", "quote", "tie": '
+    '"author", "inventor", "cofounder", "team" (a current or former colleague at the same company), '
+    '"subject" or "award", "company": the company as the reply writes '
     "it (cofounder or team)}]}; an empty list when the reply names nobody. For a co-author or "
     "co-inventor, in both kinds of item, go deep on the actual authoring and add to the verdict, "
     'each copied from the reply text: "title" (the paper or patent title), "journal" and "year" '
@@ -40,23 +44,27 @@ NAME_REVIEW = (
     "corresponding author). Leave out what the reply does not say; never guess. A co-author or "
     "co-inventor from a reply with no entry needs the title, or the row is dropped.")
 AUTHORING = ("title", "journal", "year", "number", "part")
-SEARCHES = (
-    "For each investor, write what to search to find people tied to them (co-founders, team, "
-    "co-authors, co-inventors). The engine runs each search on Google, AI Overview, AI Mode and "
-    "DuckDuckGo, and adds YouTube search, industry site searches and page reads itself. "
+SEARCHES = BUYER + (
+    "For each target, write what to search to find people tied to them: current and former "
+    "colleagues at each company in work_history (the target's past jobs, with their dates: the "
+    "people who worked there at the same time), co-founders, board and advisory board colleagues, "
+    "people who spoke with them at events, on panels or podcasts, co-authors, and the people "
+    "named with them in press releases or case studies. Use the target's name with the company "
+    "and role. Write 4 to 12 searches. The engine runs each search on Google, AI Overview, AI "
+    "Mode and DuckDuckGo, and adds YouTube search, industry site searches and page reads itself. "
     'Never put a search in quotes. Verdict per item: {"id", "searches": [text, ...]}.')
-FINAL_CHECK = (
+FINAL_CHECK = BUYER + (
     "Final check %d of 2, by an agent that did not do the other check. Check every row against "
     "its saved replies (reply_files): the name is one real person's full name; it is not the "
-    "investor; one saved reply contains both the person's and the investor's names; the link is "
+    "target; one saved reply contains both the person's and the target's names; the link is "
     "this person's and came from the reply, step 5 or step 6 (link_from); it is not a duplicate "
-    'of another row of the same investor. An entry-type row (tie "subject" or "award") passes the '
+    'of another row of the same target. An entry-type row (tie "subject" or "award") passes the '
     "both-names-in-one-reply rule when the reply is about that entry: the entry title "
     '(entry_title) is in it. Verdict per item: {"id", "verdict": "keep" or '
     '"remove", "reason": why (remove)}.')
-DEEP_CHECK = (
+DEEP_CHECK = BUYER + (
     "Deep check, by a Fable agent. Each row failed one of the two final checks (failed_check). "
-    "From the raw files (reply_files), decide DROP_ROW (no real tie to the investor), "
+    "From the raw files (reply_files), decide DROP_ROW (no real tie to the target), "
     "REMOVE_LINK (the tie is real but the link is wrong or unproven) or KEEP, with a quote "
     'copied from the raw files. Verdict per item: {"id", "verdict": "DROP_ROW", "REMOVE_LINK" '
     'or "KEEP", "quote"}.')
@@ -64,25 +72,26 @@ TIES = ("author", "inventor", "cofounder", "team", "subject", "award")
 QUOTE_LIMIT = 300        # a quote of the deep search or the A-Z check is at most 300 characters
 DEEP_STEP, AZ_STEP = "step8b_deep_search", "step9_az_check"
 DEEP_TIES = TIES + ("recommendation",)
-DEEP_SEARCH = (
+DEEP_SEARCH = BUYER + (
     "Raw-file deep search. Each item is one saved reply of this run (file: read it; its text is "
-    "not in the batch) with the investors it was asked for (investors), each with their current warm "
+    "not in the batch) with the targets it was asked for (targets), each with their current warm "
     "paths (warm_paths: name and linkedin). For each saved reply: (a) MISSED warm paths: real "
-    "people tied to the investor: co-author, co-inventor, co-founder, team/colleague at the same "
-    "firm/company, wrote/received a LinkedIn recommendation, people an investor's profile entry "
-    "is about, or who gave the award, not already a warm path for that investor "
+    "people tied to the target: current or former colleague at the same company at the same "
+    "time, co-founder, board or advisory board colleague, co-author, co-inventor, "
+    "wrote/received a LinkedIn recommendation, people a target's profile entry "
+    "is about, or who gave the award, not already a warm path for that target "
     '(case/accent-insensitive, middle initials, "Last, First"). The tie is shown by text '
-    "mentioning both the person and the investor (or the investor's own profile/entry). Give an "
+    "mentioning both the person and the target (or the target's own profile/entry). Give an "
     "exact quote (at most 300 characters) and the file. At the moment you find the name, also "
     "find that person's linkedin.com/in/ link in the file and quote it (link, link_quote). "
-    "Never the investor, "
+    "Never the target, "
     "journalists/interviewers, people whose only tie is selling to or pitching the company, guesses. "
     "(b) LINKEDIN LINKS for "
     "warm paths without a link and for missed people: a linkedin.com/in/ URL in the file that "
     "clearly belongs to that person (name fields match, recommendation givenBy/link, or search "
     "result title = name AND right company/context). Quote and file. Never a namesake; skip if "
-    'unsure. Verdict per item: {"id", "missed": [{"investor", "name", "tie", "quote", "file", '
-    '"link", "link_quote"}], "links": [{"investor", "name", "link", "quote", "file"}]}; "tie" '
+    'unsure. Verdict per item: {"id", "missed": [{"target", "name", "tie", "quote", "file", '
+    '"link", "link_quote"}], "links": [{"target", "name", "link", "quote", "file"}]}; "tie" '
     'is one of "author", "inventor", "cofounder", "team", "recommendation", "subject" (the '
     'entry is about the person) or "award" (the person gave the award); "link" and '
     '"link_quote" of a missed person are left out or empty when the file has no link for '
@@ -93,25 +102,29 @@ DEEP_SEARCH = (
     '{"agent_id": your own id, "verdicts": [...]}. The engine checks: quotes and links are '
     "verbatim (whitespace aside) in the cited file; links only for current warm paths without "
     "a link.")
-AZ_CHECK = (
+AZ_CHECK = BUYER + (
     "Final A-Z check, by an agent that did not do the raw-file deep search. For each row check "
     "the raw files (reply_files; every saved reply of the run is in raw_folder): 1. TRUE only "
     "if the person is a real, living, contactable individual (not an organisation, "
-    "historical/deceased figure, journalist who merely wrote about the investor, someone merely "
+    "historical/deceased figure, journalist who merely wrote about the target, someone merely "
     "tagged/thanked, a salesperson or vendor whose only tie is selling to or pitching the company) "
     "AND a raw file shows a "
-    "concrete tie (co-founder, colleague at the same firm/company with overlapping time, "
-    "co-author/co-inventor on the same work, board colleague, wrote/received a recommendation, "
-    "family/close personal relationship stated, gave the investor an award); else FALSE with "
+    "concrete tie (current or former colleague at the same company with overlapping time, "
+    "co-founder, board or advisory board colleague, co-author/co-inventor on the same work, "
+    "wrote/received a recommendation, spoke together at an event, panel or podcast, "
+    "family/close personal relationship stated, gave the target an award); else FALSE with "
     "reason. 2. evidence_quote (at most 300 characters, verbatim) and evidence_file, required "
     "for TRUE. 3. link: the current link (link) or a candidate link (candidate_links) only if a "
     "raw file clearly ties it to THIS person, never any other link; output link, link_status (verified, none or "
     "rejected), link_reason, link_quote, link_file. 4. For TRUE: tie, personal_relationship, "
-    'project, hook, opener (one sentence starting "I saw " + a specific thing from the raw '
-    "files, then why reaching out about an intro to the investor), strength (\"strong\" = "
-    "co-founder/co-author/co-inventor/direct colleague/recommendation/family/entry tie; "
-    '"medium" = same firm but overlap unclear, board colleague; "weak" = otherwise). Entry '
-    'ties (subject/award) are "strong" per the user. An entry-type row (tie "subject" or '
+    'project, hook, opener (one sentence to the warm path, starting "I saw " + a specific thing '
+    "from the raw files about them and the target, then that the client would value an intro to "
+    "the target at their company, about what the client offers (pitch) when it is given), "
+    'strength ("strong" = current or former direct colleague with overlapping time, co-founder, '
+    "board colleague, wrote/received a recommendation, family, co-author/co-inventor, entry tie; "
+    '"medium" = the same company with overlap unclear, spoke together at an event, panel or '
+    'podcast, the same association; "weak" = otherwise). Entry ties (subject/award) are '
+    '"strong" per the user. An entry-type row (tie "subject" or '
     '"award") passes the both-names-in-one-reply rule when the reply is about that entry: the '
     "entry title (entry_title) is in it. Verdict per item: "
     '{"id", "verdict": "TRUE" or "FALSE", "reason", "evidence_quote", "evidence_file", "link", '
@@ -245,21 +258,21 @@ def link_verbatim(link, path):
 
 def deep_search_verdict(v, item):
     """Complete when every quote and link is verbatim in the item's file, every missed person
-    has an investor of the item and a tie, and every link is for a current warm path of that
-    investor that has no link."""
+    has an target of the item and a tie, and every link is for a current warm path of that
+    target that has no link."""
     if not all(isinstance(v.get(k), list) and all(isinstance(x, dict) for x in v[k])
                for k in ("missed", "links")):
         return False
     path = item["file"]
-    investors = {i["investor"]: i for i in item["investors"]}
+    targets = {i["target"]: i for i in item["targets"]}
 
     def cited(x):
-        return (x.get("investor") in investors and isinstance(x.get("name"), str)
+        return (x.get("target") in targets and isinstance(x.get("name"), str)
                 and bool(x["name"].strip()) and isinstance(x.get("file"), str)
                 and os.path.basename(x["file"]) == os.path.basename(path)
                 and verbatim(x.get("quote"), path))
     for m in v["missed"]:
-        if not cited(m) or m.get("tie") not in DEEP_TIES or flat(norm(m["name"])) == flat(norm(m["investor"])):
+        if not cited(m) or m.get("tie") not in DEEP_TIES or flat(norm(m["name"])) == flat(norm(m["target"])):
             return False
         if m.get("link") and not (link_verbatim(m["link"], path) and verbatim(m.get("link_quote"), path)):
             return False
@@ -269,7 +282,7 @@ def deep_search_verdict(v, item):
     for found in v["links"]:
         if not cited(found) or not link_verbatim(found.get("link"), path):
             return False
-        open_names = {flat(norm(w["name"])) for w in investors[found["investor"]]["warm_paths"]
+        open_names = {flat(norm(w["name"])) for w in targets[found["target"]]["warm_paths"]
                       if not w["linkedin"]}
         if flat(norm(found["name"])) not in open_names:
             return False

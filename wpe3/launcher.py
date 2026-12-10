@@ -73,8 +73,8 @@ HINTS = {
                      "a verified link must be the row's link or one of its candidate_links, written exactly "
                      "as in link_file, with a link_quote from link_file that holds the /in/ slug or the "
                      "person's name; opener starts with \"I saw \"; strength is strong, medium or weak"),
-    agents.DEEP_STEP: ("every quote and link must be copied exactly from the item's file; \"investor\" must "
-                       "be one of the item's investors; links only for current warm paths with no link"),
+    agents.DEEP_STEP: ("every quote and link must be copied exactly from the item's file; \"target\" must "
+                       "be one of the item's targets; links only for current warm paths with no link"),
 }
 
 

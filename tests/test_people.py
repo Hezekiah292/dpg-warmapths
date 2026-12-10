@@ -25,7 +25,7 @@ class Step2Profile(unittest.TestCase):
                          ("Paul", "Kudlow", ["https://www.linkedin.com/company/trendmd"]))
         self.assertIsNone(people.first_last_companies({"error": "none"}))
 
-    def test_only_the_investors_own_profile_is_read(self):
+    def test_only_the_targets_own_profile_is_read(self):
         other = {"linkedinUrl": "https://www.linkedin.com/in/paul-kudlow-999"}
         self.assertIs(people.own_profile([other, PROFILE], "https://www.linkedin.com/in/paulkudlow/"), PROFILE)
         self.assertIsNone(people.own_profile([other], "https://www.linkedin.com/in/paulkudlow"))
@@ -37,7 +37,7 @@ class Step3People(unittest.TestCase):
         self.assertEqual((recs[0]["name"], recs[0]["link"], recs[0]["quote"], recs[0]["wrote"]),
                          ("Marc Chodorow", "https://www.linkedin.com/in/marc-chodorow-853393",
                           "Paul is a great builder. He ships.", "person"))
-        self.assertEqual((recs[1]["name"], recs[1]["wrote"]), ("Hing W.", "investor"))
+        self.assertEqual((recs[1]["name"], recs[1]["wrote"]), ("Hing W.", "target"))
         self.assertIn("Marc Chodorow", recs[0]["around"])
 
     def test_entries_are_papers_patents_projects_and_awards(self):
@@ -64,7 +64,7 @@ class Step3People(unittest.TestCase):
                                  ("John Roe", "author", ""), ("Ann Lee", "inventor", ""),
                                  ("Cy Young", "cofounder", "Acme Bio")])
 
-    def test_co_founded_with_counts_only_when_the_investor_did_the_co_founding(self):
+    def test_co_founded_with_counts_only_when_the_target_did_the_co_founding(self):
         output = {"a": "Bill Gates co-founded Microsoft with Paul Allen. Paul Kudlow was there.",
                   "b": "He co-founded Acme with Cy Young."}
         self.assertEqual(people.listed_names(output, "Paul Kudlow"), [])

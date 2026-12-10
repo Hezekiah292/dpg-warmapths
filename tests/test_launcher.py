@@ -197,8 +197,8 @@ class WholeRunWithTheLauncher(unittest.TestCase):
 
     def test_the_run_finishes_with_only_the_launchers_agents(self):
         out, calls = tempfile.mkdtemp(), tempfile.mkdtemp()
-        investors = os.path.join(out, "investors.json")
-        with open(investors, "w") as f:
+        targets = os.path.join(out, "targets.json")
+        with open(targets, "w") as f:
             json.dump([PAUL], f)
         fake_agents = FakeAgents(REVIEW, SEARCHES)
 
@@ -210,7 +210,7 @@ class WholeRunWithTheLauncher(unittest.TestCase):
         starter_look = launcher.LOOK_EVERY
         launcher.LOOK_EVERY = 0.01
         try:
-            path = cli.run(investors, 10, 100, out, calls, monid=FakeMonid(routes()), now=lambda: 0,
+            path = cli.run(targets, 10, 100, out, calls, monid=FakeMonid(routes()), now=lambda: 0,
                            say=said.append, sleep=lambda s: time.sleep(0.005), agents_hook=starter,
                            fingerprint=lambda: "code", sites=TEST_SITES)
         finally:

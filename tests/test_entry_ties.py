@@ -19,7 +19,7 @@ class EntryTies(unittest.TestCase):
         self.assertEqual(people.page_links(out, "Cameron McLain", "Cum Laude"), [])
 
     def test_entry_rows_write_without_role(self):
-        p = {"type": "entry", "entry_kind": "paper", "title": "Empty Vessels", "investor": "Cameron McLain",
+        p = {"type": "entry", "entry_kind": "paper", "title": "Empty Vessels", "target": "Cameron McLain",
              "quote": "A study of N. Dorsky and Jerome Hiler."}
         self.assertEqual(output.hook(p), "A study of N. Dorsky and Jerome Hiler.")
         self.assertIn("Empty Vessels", output.opener(p))

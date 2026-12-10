@@ -84,7 +84,7 @@ class FakeAgents:
     def __init__(self, names=None, searches=None, check1=None, check2=None, pulled=None, deep=None, authoring=None,
                  missed=None, found_links=None, az=None, agent_ids=None):
         self.names = names or {}                 # name as found -> full name, or ("delete", why)
-        self.searches = searches or {}           # investor -> [search, ...]
+        self.searches = searches or {}           # target -> [search, ...]
         self.removes = {"step9_check1": check1 or {}, "step9_check2": check2 or {}}   # name -> why
         self.pulled = pulled or {}               # text in a reply -> the names an agent pulls from it
         self.deep = deep or {}                   # name -> (deep-check verdict, quote)
@@ -111,16 +111,16 @@ class FakeAgents:
 
     def verdict(self, step, item):
         if step.startswith("step7_searches"):
-            return {"searches": self.searches.get(item["investor"], [])}
+            return {"searches": self.searches.get(item["target"], [])}
         if step == agents.DEEP_STEP:
-            return {key: [dict({"file": item["file"], "investor": item["investors"][0]["investor"]}, **said)
+            return {key: [dict({"file": item["file"], "target": item["targets"][0]["target"]}, **said)
                           for text, listed in told.items() if text in agents.file_words(item["file"])
                           for said in listed]
                     for key, told in (("missed", self.missed), ("links", self.found_links))}
         if step == agents.AZ_STEP:
             return self.az_verdict(item)
         if step == "step9_deep_check":
-            return dict(zip(("verdict", "quote"), self.deep.get(item["name"], ("DROP_ROW", item["investor"]))))
+            return dict(zip(("verdict", "quote"), self.deep.get(item["name"], ("DROP_ROW", item["target"]))))
         if item.get("kind") == "reply":
             return {"names": [n for text, names in self.pulled.items() if text in item["reply_text"]
                               for n in names]}
@@ -136,7 +136,7 @@ class FakeAgents:
     def az_verdict(self, item):
         """TRUE, with a quote of the person's name from the row's raw files, and the row's
         link verified when a raw file holds it; then what this test says differently."""
-        quote, evidence = in_files(item, [item["name"], item["name_as_found"], item["investor"]])
+        quote, evidence = in_files(item, [item["name"], item["name_as_found"], item["target"]])
         link, link_file = in_files(item, [item["link"]] + item["candidate_links"])
         verdict = {"verdict": "TRUE", "reason": "", "evidence_quote": quote, "evidence_file": evidence,
                    "link": link or "", "link_status": "verified" if link else "none",
@@ -144,7 +144,7 @@ class FakeAgents:
                    "link_quote": link or "", "link_file": link_file or "",
                    "tie": item["tie"] or item["source_type"], "personal_relationship": "",
                    "project": item["engine_facts"].get("title", ""), "hook": "hook of " + item["name"],
-                   "opener": "I saw %s with %s." % (item["name"], item["investor"]), "strength": "Strong"}
+                   "opener": "I saw %s with %s." % (item["name"], item["target"]), "strength": "Strong"}
         return dict(verdict, **self.az.get(item["name"], {}))
 
 

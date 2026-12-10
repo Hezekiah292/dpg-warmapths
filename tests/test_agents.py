@@ -9,7 +9,7 @@ from wpe3 import agents
 
 
 def items(count):
-    return [{"id": "n%d" % i, "investor": "Paul Kudlow", "name_as_found": "Name %d" % i,
+    return [{"id": "n%d" % i, "target": "Paul Kudlow", "name_as_found": "Name %d" % i,
              "reply_text": "Paper X by Jane Doe and Name %d" % i} for i in range(1, count + 1)]
 
 
@@ -110,7 +110,7 @@ class AgentTaskFiles(unittest.TestCase):
 
     def test_a_name_an_agent_pulls_from_a_full_reply_needs_its_quote_in_that_reply(self):
         text = json.dumps({"snippet": "Paul Kudlow co-founded TrendMD with Alan Turing in 2014."})
-        item = {"id": "f1", "kind": "reply", "investor": "Paul Kudlow", "reply_text": text, "reply_file": "none"}
+        item = {"id": "f1", "kind": "reply", "target": "Paul Kudlow", "reply_text": text, "reply_file": "none"}
         alan = {"name": "Alan Turing", "quote": "co-founded TrendMD with Alan Turing", "tie": "cofounder",
                 "company": "TrendMD"}
         ok = lambda *names: agents.review_verdict({"names": list(names)}, item)
@@ -274,7 +274,7 @@ class AgentTaskFiles(unittest.TestCase):
     def test_one_new_item_does_not_redo_the_others_even_when_they_are_renumbered(self):
         first = FakeAgents()
         self.tasks(first).ask("step4_names", "do it", items(3), agents.name_verdict, agents=1)
-        more = [{"id": "n1", "investor": "Paul Kudlow", "name_as_found": "New Name", "reply_text": "New Name"}] + [
+        more = [{"id": "n1", "target": "Paul Kudlow", "name_as_found": "New Name", "reply_text": "New Name"}] + [
             dict(item, id="n%d" % n) for n, item in enumerate(items(3), 2)]          # every old item has a new id
         second = FakeAgents()
         verdicts = self.tasks(second).ask("step4_names", "do it", more, agents.name_verdict, agents=1)
@@ -295,7 +295,7 @@ class AgentTaskFiles(unittest.TestCase):
     def test_an_items_own_key_keeps_its_verdict_whatever_else_changes_while_the_verdict_is_still_valid(self):
         keyed = [dict(item, key="reply k%d" % n) for n, item in enumerate(items(2))]
         self.tasks(FakeAgents()).ask("step4_names", "do it", keyed, agents.name_verdict)
-        keyed[0]["investor"] = "Somebody Else"               # not what the verdict is checked against
+        keyed[0]["target"] = "Somebody Else"               # not what the verdict is checked against
         keyed[1]["reply_text"] = "the quote is gone"         # the kept verdict's quote is no longer in the reply
         again = FakeAgents({"Name 2": ("delete", "gone")})
         self.tasks(again).ask("step4_names", "do it", keyed, agents.name_verdict)
