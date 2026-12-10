@@ -100,7 +100,25 @@ class Engine:
             for n, inv in again:
                 self.start_again(inv)
             at_once([lambda n=n, inv=inv: self.logged_steps(inv, n) for n, inv in again])
+        self.late_links()
         return self.people()
+
+    def late_links(self):
+        """Step 5 again, free, once every investor is done: a person still with no link gets
+        the one the other investors' later replies gave. No step waits for those replies
+        (user, 9 Dec), so this read comes at the end instead."""
+        for inv in self.investors:
+            if inv["error"]:
+                continue
+            for p in inv["people"]:
+                if inv["linked"] >= LINKED_STOP:
+                    break
+                if p["link"]:
+                    continue
+                link, key = self.index.one_link_with_reply(p["name"])
+                if link:
+                    self.linked(inv, p, link, "step 5", [key])
+                    self.log("step 5 late link", investor=inv["name"], name=p["name"], link=link)
 
     def people(self):
         return [p for inv in self.investors if not inv["error"] for p in inv["people"]]
@@ -163,9 +181,14 @@ class Engine:
             try:
                 reply = self.client.call(tool, tool_input)
             except RateLimited as limit:
-                again = source and limit.wait is not None
-                wait = max(1, limit.wait or 0)                     # never a loop with no pause
-                if again and limited < RATE_LIMIT_TRIES and self.client.now() + wait < self.client.bell:
+                # A rate-limited source call is never dropped (user, 9 Dec): it waits (Monid's
+                # seconds, or PAGE_WAIT when Monid names none) and is sent again; after 3 waits
+                # it goes to the other tool where there is one, else it keeps waiting, until
+                # the bell (at most RATE_LIMIT_MAX waits).
+                again = source
+                wait = max(1, limit.wait if limit.wait is not None else PAGE_WAIT)
+                keep_on = limited < RATE_LIMIT_TRIES or (not switch_to(tool, tool_input) and limited < RATE_LIMIT_MAX)
+                if again and keep_on and self.client.now() + wait < self.client.bell:
                     limited += 1                                   # at most 3 waits for one call
                     self.sleep(wait)
                     continue
@@ -179,12 +202,18 @@ class Engine:
             except NoCall as why:
                 # Tried again or switched only on a 503, or on a 5xx that carries Monid's own
                 # error code. A 4xx never is. (A 502 or 504 is no refusal: sent, no run id.)
+                if str(why) == "the same call gave no reply" and tries < SAME_CALL_TRIES:
+                    tries += 1                                     # its twin got no reply: put it back
+                    continue
                 busy = isinstance(why, Refused) and (why.status == 503 or (why.status >= 500 and bool(why.code)))
                 if busy and tries < REFUSED_TRIES and self.client.now() + 5 * (tries + 1) < self.client.bell:
                     tries += 1                                     # refused while busy: try again
                     self.sleep(5 * tries)
                     continue
-                other = busy and switch_to(tool, tool_input)
+                # A Google search that went out and is not sent again (no answer, and Monid's run
+                # list could not be asked) is asked of Google AI Overview instead (user, 9 Dec).
+                dropped = tool == GOOGLE and "not sent again" in str(why)
+                other = (busy or dropped) and switch_to(tool, tool_input)
                 if other:                                          # still refused: the other tool
                     self.log("tool switched", investor=inv["name"], tool=tool.endpoint,
                              to=other[0].endpoint, why=str(why))
@@ -435,12 +464,9 @@ class Engine:
     # ---- steps 5, 6 and 8: links ---------------------------------------------------------
 
     def find_links(self, inv, found, replies_in):
-        """Step 5 reads the replies of every investor, so it waits until they are all in: the
-        step 2-3 replies ("profiled"), and after step 8 the step 7 replies too ("searched").
-        Only step 5 waits, and only when a person has no link yet."""
-        if any(not p["link"] for p in found):
-            for other in self.investors:
-                other[replies_in].wait()
+        """Step 5 reads the replies of every investor saved so far and goes on at once: it
+        does not wait for the other investors' replies (user, 9 Dec: no step waits; what is
+        ready goes on to the next step)."""
         with self.lock:                                   # links the replies gave themselves
             inv["linked"] += sum(1 for p in found if p["link"])
             read = len(self.indexed)
@@ -618,11 +644,17 @@ class Engine:
 
 REFUSED_TRIES = 3        # a call refused with a 503 or Monid's own 5xx code is sent again up to 3 times
 RATE_LIMIT_TRIES = 3     # a rate-limited call waits and is sent again up to 3 times
+PAGE_WAIT = 5            # seconds a rate-limited source call waits when Monid names none
+RATE_LIMIT_MAX = 200     # a rate-limited source call with no other tool waits at most this often
+SAME_CALL_TRIES = 3      # a call whose twin (the same call, already out) gave no reply is sent again
 
 
 def switch_to(tool, tool_input):
     """The other tool for the same search when Monid keeps refusing one: DuckDuckGo -> Google,
-    AI Mode -> AI Overview, a page read -> DataForSEO's page read. None for the rest."""
+    AI Mode -> AI Overview, Google -> AI Overview (user, 9 Dec), a page read -> DataForSEO's
+    page read. None for the rest."""
+    if tool == GOOGLE:
+        return AI_OVERVIEW, {"body": {"prompt": tool_input["body"]["query"][:400]}}
     if tool == DUCKDUCKGO:
         return GOOGLE, {"body": {"query": tool_input["queryParams"]["q"]}}
     if tool == AI_MODE:

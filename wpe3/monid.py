@@ -705,10 +705,19 @@ class Client:
                 self.sleep(min(wait, LOOKUP_WAIT))
             run_id = self.monid.find_run(tool.provider, tool.endpoint, tool_input, sent_at)
         except Exception as error:
-            self.log("run list lookup failed: not sent again", tool=tool_id(tool),
-                     why="%s: %s" % (type(error).__name__, error))
-            raise NoCall("sent before with no run id, and Monid's run list could not be asked: "
-                         "not sent again") from None
+            # The lookup failed (rate limited, or the list cannot be read): the call is put
+            # back, sent again once, never a second time and never after the bell (user, 9 Dec).
+            why = "%s: %s" % (type(error).__name__, error)
+            if key in self.again or self.store.resent_before(key) or self.now() >= self.bell:
+                self.log("run list lookup failed: not sent again", tool=tool_id(tool), why=why)
+                raise NoCall("sent before with no run id, Monid's run list could not be asked, and "
+                             "it was sent again once already or the bell rang: not sent again") from None
+            self.store.mark_sent(key, None, True, sent_at)   # the mark, before the re-send
+            with self.lock:
+                self.again.add(key)
+                self.resent += 1
+            self.log("run list lookup failed: sent again once", tool=tool_id(tool), why=why)
+            return None
         again = key in self.again or self.store.resent_before(key)
         if run_id:
             self.log("run found in Monid's run list", tool=tool_id(tool), run=run_id)

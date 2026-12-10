@@ -335,7 +335,7 @@ class Run(unittest.TestCase):
         self.run_engine(FakeMonid(many))
         self.assertEqual(batches(), 6)                       # three investors: 20 // 3 each
 
-    def test_step_5_waits_for_the_replies_of_every_investor(self):
+    def test_step_5_does_not_wait_and_a_later_reply_still_gives_the_link(self):
         self.write([PAUL, BOB])
         with_link = routes()                                 # Ann's link sits in a step 3 reply of Paul's
         with_link[2] = (GOOGLE, "Paper X Paul Kudlow", [{"title": "Paper X", "authors": ["Jane Doe"]},
@@ -351,9 +351,10 @@ class Run(unittest.TestCase):
         path = self.run_engine(fake, say=say)
         self.assertEqual({r[2]: r[3] for r in self.sheet(path) if r[0] == "Bob Stone"},
                          {"Ann Lee": "https://www.linkedin.com/in/ann-lee-5"})
-        self.assertFalse(any(e in (HARVEST, SALES_NAV, PERSON) and "Ann" in json.dumps(i) for e, i in fake.sent))
         read = next(e for e in self.log() if e["event"] == "step 5 read saved replies" and e["investor"] == "Bob Stone")
-        self.assertEqual(read["replies"], 2 + 2 + 4)         # Bob's profile replies, Paul's, and Paul's entry searches
+        self.assertLess(read["replies"], 2 + 2 + 4)          # Bob went on before Paul's replies were in
+        late = [e for e in self.log() if e["event"] == "step 5 late link"]
+        self.assertEqual([(e["investor"], e["name"]) for e in late], [("Bob Stone", "Ann Lee")])
 
     def test_step_5_logs_how_many_saved_replies_it_read(self):
         self.run_engine(FakeMonid(routes()))
@@ -575,6 +576,17 @@ class Run(unittest.TestCase):
         self.assertEqual(sorted(i["body"]["url"] for e, i in fake.sent if e == PAGE),      # not the other hit,
                          ["https://techcrunch.com/kudlow", "https://www.linkedin.com/in/alan-turing-99"])   # not YouTube's
         self.assertIn("Grace Hopper", {r[2] for r in self.sheet(path)})       # a name read from the page
+
+    def test_a_rate_limited_page_read_is_never_dropped_before_the_bell(self):
+        page_2 = "/onpage/content-parsing"
+        limits = [(PAGE, "techcrunch.com/kudlow", None)] * 4 + [(page_2, "techcrunch.com/kudlow", None)] * 5
+        fake = FakeMonid(self.page_routes() + [(page_2, "techcrunch.com/kudlow",
+                         {"text": "Paul Kudlow co-founded TrendMD with Grace Hopper in 2014."})], limited_once=limits)
+        path = self.run_engine(fake)
+        self.assertEqual(sum(1 for e, i in fake.sent if e == page_2 and "kudlow" in json.dumps(i)), 6)
+        self.assertFalse([e for e in self.log() if e["event"] == "call not made" and e["tool"] in (PAGE, page_2)])
+        self.assertIn(engine_module.PAGE_WAIT, self.slept)
+        self.assertIn("Grace Hopper", {r[2] for r in self.sheet(path)})       # read from DataForSEO in the end
 
     # ---- R: the agents pull names from the full replies themselves -----------------------
 
@@ -894,13 +906,13 @@ class Run(unittest.TestCase):
         self.assertNotIn((GOOGLE, {"body": {"query": "Paper X"}}), bare.sent)
         self.assertEqual([e for e in self.log() if e["event"] == "tool switched"], [])
 
-    def test_a_502_or_504_is_sent_with_no_run_id_never_tried_again_or_switched(self):
+    def test_a_502_or_504_with_no_run_list_is_sent_again_once_never_switched(self):
         fake = FakeMonid(routes(), unanswered=[DDG], list_fails=True)        # Monid's run list cannot be asked
         self.run_engine(fake)
-        self.assertEqual(len(self.entry_ddg(fake)), 1)       # one POST, where there were 8
+        self.assertEqual(len(self.entry_ddg(fake)), 2)       # put back once (user, 9 Dec), where there were 8
         self.assertNotIn((GOOGLE, {"body": {"query": "Paper X"}}), fake.sent)
         self.assertEqual([e for e in self.log() if e["event"] == "tool switched"], [])
-        self.assertTrue(any(e["event"] == "run list lookup failed: not sent again" for e in self.log()))
+        self.assertTrue(any(e["event"] == "run list lookup failed: sent again once" for e in self.log()))
         self.assertFalse(any(s in (5, 10, 15) for s in self.slept))          # no refusal retries
         self.out, self.calls = tempfile.mkdtemp(), tempfile.mkdtemp()
         listed = FakeMonid(routes(), unanswered=[DDG])       # the run list answers: no such run
@@ -910,18 +922,18 @@ class Run(unittest.TestCase):
                       self.ask.asked[-1])
         self.assertNotIn(" 0 calls sent again", self.ask.asked[-1])
 
-    def test_a_call_that_stays_rate_limited_waits_3_times_then_switches_or_gives_up(self):
+    def test_a_call_that_stays_rate_limited_waits_3_times_then_switches_or_keeps_waiting(self):
         always = [(DDG, "Paper X", 5)] * 50 + [(PROFILE, "bobstone", 7)] * 50
         self.write([PAUL, BOB])
         fake = FakeMonid(two_investors(), limited_once=always)
         self.run_engine(fake)
         self.assertEqual(len(self.entry_ddg(fake)), 1 + engine_module.RATE_LIMIT_TRIES)
         self.assertIn((GOOGLE, {"body": {"query": "Paper X"}}), fake.sent)       # then the other tool
-        self.assertEqual(fake.count(PROFILE), 1 + (1 + 3))   # Paul's, and Bob's 4 times: no other tool, given up
-        self.assertEqual((self.slept.count(5), self.slept.count(7)), (3, 3))
+        self.assertEqual(fake.count(PROFILE), 1 + (50 + 1))  # Paul's, and Bob's: no other tool, so it kept waiting
+        self.assertEqual((self.slept.count(5), self.slept.count(7)), (3, 50))
         self.assertTrue(any(e["event"] == "tool switched" and e["why"] == "rate limited" for e in self.log()))
-        self.assertTrue(any(e["event"] == "call not made" and e["investor"] == "Bob Stone" and e["tool"] == PROFILE
-                            for e in self.log()))
+        self.assertFalse(any(e["event"] == "call not made" and e["investor"] == "Bob Stone" and e["tool"] == PROFILE
+                             for e in self.log()))         # never dropped (user, 9 Dec)
 
     # ---- step 8b: the raw-file deep search -----------------------------------------------
 
@@ -1504,7 +1516,7 @@ class Run(unittest.TestCase):
                             for line in self.said))
         self.assertEqual([e["why"] for e in self.log() if e["event"] == "run list lookup switched off for this run"],
                          ['no "items" list'])
-        self.assertEqual(len(self.entry_ddg(fake)), 1)       # sent once, not sent again
+        self.assertEqual(len(self.entry_ddg(fake)), 2)       # the lookup is off: put back, sent again once
         self.out, self.calls = tempfile.mkdtemp(), tempfile.mkdtemp()
         unsigned = FakeMonid(routes())
         self.run_engine(unsigned, ask=answers())             # not signed: nothing is read

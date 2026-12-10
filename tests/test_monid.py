@@ -192,17 +192,15 @@ class SavedReplies(unittest.TestCase):
             later.call(PAID, {"body": {}})
         self.assertEqual((len(tries), later.resent), (1, 0))
 
-    def test_no_run_id_and_the_run_list_cannot_be_asked_the_call_is_not_sent_again(self):
+    def test_no_run_id_and_the_run_list_cannot_be_asked_the_call_is_sent_again_once(self):
         folder = tempfile.mkdtemp()
         self.no_run_id(folder)
         fake = FakeMonid([("/paid", "", {"x": 3})], list_fails=True)
         c = client(fake, folder=folder)
-        with self.assertRaises(NoCall) as why:
-            c.call(PAID, {"body": {}})
-        self.assertIn("run list could not be asked: not sent again", str(why.exception))
-        self.assertEqual((fake.sent, c.resent), ([], 0))
-        self.assertEqual(c.logged, [{"event": "run list lookup failed: not sent again", "tool": "apify:/paid",
-                                     "why": "OSError: the run list did not answer"}])
+        self.assertEqual(c.call(PAID, {"body": {}}).output, {"x": 3})     # put back (user, 9 Dec)
+        self.assertEqual((len(fake.sent), c.resent), (1, 1))
+        self.assertEqual(c.logged[0], {"event": "run list lookup failed: sent again once", "tool": "apify:/paid",
+                                       "why": "OSError: the run list did not answer"})
 
     # ---- Monid's run list, as the Meridius run's saved requests and replies show it ----
 
@@ -433,10 +431,9 @@ class SavedReplies(unittest.TestCase):
                                      "why": 'an item has no "createdAt"'}])
         self.assertTrue(said[0].startswith("WARNING: Monid's run list is not as expected (an item has no"))
         del SLEPT[:]
-        with self.assertRaises(NoCall):
-            c.call(PAID, {"body": {}})
-        self.assertEqual((fake.looked_up, fake.sent, SLEPT), ([], [], []))       # no lookup, no re-send, no wait
-        self.assertIn("the lookup is off for this run", c.logged[-1]["why"])
+        self.assertEqual(c.call(PAID, {"body": {}}).output, {"x": 3})         # put back: sent again once
+        self.assertEqual((fake.looked_up, len(fake.sent), SLEPT), ([], 1, []))   # no lookup, one re-send, no wait
+        self.assertTrue(any("the lookup is off for this run" in e.get("why", "") for e in c.logged))
         ok = client(FakeMonid(), folder=folder)
         self.assertEqual((ok.check_run_list(said.append), ok.lookup_off, len(said)), (None, None, 1))
 
@@ -474,10 +471,9 @@ class SavedReplies(unittest.TestCase):
         still.fails = 10 ** 6                                # Monid's list stays down
         c = client(still, folder=folder, sleep=slept.append)
         c.check_run_list()
-        with self.assertRaises(NoCall):
-            c.call(PAID, {"body": {}})
-        self.assertEqual((still.sent, still.looked_up, c.shape_unread), ([], [], True))   # no lookup, no re-send
-        self.assertIn("still cannot be read", c.logged[-1]["why"])
+        self.assertEqual(c.call(PAID, {"body": {}}).output, {"x": 3})         # put back: sent again once
+        self.assertEqual((len(still.sent), still.looked_up, c.shape_unread), (1, [], True))   # no lookup, one re-send
+        self.assertTrue(any("still cannot be read" in e.get("why", "") for e in c.logged))
 
         wrong, folder = Down([("/paid", "", {"x": 3})]), tempfile.mkdtemp()
         self.no_run_id(folder)
@@ -486,9 +482,8 @@ class SavedReplies(unittest.TestCase):
         wrong.run_list_shape = lambda: wrong.shape_later if wrong.__dict__.setdefault("n", 0) >= 3 else self.down(wrong)
         c = client(wrong, folder=folder, sleep=slept.append)
         c.check_run_list()
-        with self.assertRaises(NoCall):                      # read at the first lookup: a wrong shape, so off
-            c.call(PAID, {"body": {}})
-        self.assertEqual((c.lookup_off, wrong.sent), ('no "items" list', []))
+        c.call(PAID, {"body": {}})                           # read at the first lookup: a wrong shape, so off
+        self.assertEqual((c.lookup_off, len(wrong.sent)), ('no "items" list', 1))     # and sent again once
 
     def down(self, fake):
         fake.n += 1
@@ -501,7 +496,7 @@ class SavedReplies(unittest.TestCase):
         client(fake, folder=folder, bell=10 ** 6, now=lambda: 2000).call(PAID, {"body": {}})
         self.assertEqual(fake.since, 1234.5)
 
-    def test_a_marker_that_does_not_say_when_the_call_went_out_is_never_sent_again(self):
+    def test_a_marker_that_does_not_say_when_the_call_went_out_is_sent_again_once(self):
         folder, key = tempfile.mkdtemp(), call_key(PAID, {"body": {}})
         with open(os.path.join(folder, key + ".sent"), "w") as f:                # a marker of before the moment was noted
             json.dump({"runId": None}, f)
@@ -509,11 +504,10 @@ class SavedReplies(unittest.TestCase):
         fake = FakeMonid([("/paid", "", {"x": 3})])
         del SLEPT[:]
         c = client(fake, folder=folder, bell=10 ** 6)
-        with self.assertRaises(NoCall):
-            c.call(PAID, {"body": {}})
-        self.assertEqual((fake.sent, fake.looked_up, c.resent, SLEPT), ([], [], 0, []))
-        self.assertEqual(c.logged, [{"event": "run list lookup failed: not sent again", "tool": "apify:/paid",
-                                     "why": "LookupError: the marker does not say when the call went out"}])
+        self.assertEqual(c.call(PAID, {"body": {}}).output, {"x": 3})     # put back (user, 9 Dec)
+        self.assertEqual((len(fake.sent), fake.looked_up, c.resent, SLEPT), (1, [], 1, []))
+        self.assertEqual(c.logged[0], {"event": "run list lookup failed: sent again once", "tool": "apify:/paid",
+                                       "why": "LookupError: the marker does not say when the call went out"})
 
     def test_the_once_only_mark_is_written_to_the_marker_before_the_re_send(self):
         key = call_key(PAID, {"body": {}})
@@ -537,15 +531,18 @@ class SavedReplies(unittest.TestCase):
                 later.call(PAID, {"body": {}})
             self.assertEqual(later.monid.sent, [])
 
-    def test_a_failed_lookup_of_the_real_run_list_means_the_call_is_not_sent_again(self):
+    def test_a_failed_lookup_of_the_real_run_list_means_the_call_is_sent_again_once(self):
         folder = tempfile.mkdtemp()
         Store(folder).mark_sent(call_key(PAID, {"body": {}}), sent_at=self.T0)
         real, asked = self.listing([[self.a_run("r9", 9)], [self.a_run("r8", 8)]], {}, fail=["/v1/runs?limit=100&cursor=c1"])
         c = client(real, folder=folder, bell=self.T0 + 1000, now=lambda: self.T0 + 30)
-        with self.assertRaises(NoCall):
+        try:
             c.call(PAID, {"body": {}})
-        self.assertEqual([m for m, _ in asked], ["GET", "GET"])          # nothing was posted
-        self.assertEqual(c.logged[0]["event"], "run list lookup failed: not sent again")
+        except NoCall:
+            pass
+        self.assertEqual([m for m, _ in asked][:3], ["GET", "GET", "POST"])     # the lookup, then one re-send
+        self.assertEqual([m for m, _ in asked].count("POST"), 1)
+        self.assertEqual(c.logged[0]["event"], "run list lookup failed: sent again once")
 
     # ---- never more than one re-send per call ----------------------------------------------
 
@@ -620,9 +617,9 @@ class SavedReplies(unittest.TestCase):
         clock = Clock()
         fake = FakeMonid([("/paid", "", {"x": 1})], unanswered=["/paid"], list_fails=True)
         c = client(fake, bell=10 ** 6, now=lambda: clock.now, sleep=clock.sleep)
-        with self.assertRaises(NoCall):
+        with self.assertRaises(NoCall):                      # sent again once, unanswered again: given up
             c.call(PAID, {"body": {}})
-        self.assertEqual((c.store.sent_at(call_key(PAID, {"body": {}})), clock.slept), (0, [30]))
+        self.assertEqual((clock.slept[0], len(fake.sent)), (30, 2))
 
     def test_no_such_run_in_the_list_after_the_bell_is_not_sent_again(self):
         folder = tempfile.mkdtemp()
@@ -642,7 +639,7 @@ class SavedReplies(unittest.TestCase):
         self.assertNotIsInstance(why.exception, Refused)
         key = call_key(PAID, {"body": {}})
         self.assertTrue(c.store.sent_before(key))        # the marker stays: it may have been accepted
-        self.assertEqual((len(fake.sent), len(fake.looked_up), c.budget.held), (1, 1, 0))
+        self.assertEqual((len(fake.sent), len(fake.looked_up), c.budget.held), (2, 2, 0))   # sent again once
 
     def test_held_money_is_released_whatever_error_ends_the_call(self):
         for broken in ("mark_sent", "save"):
@@ -654,7 +651,7 @@ class SavedReplies(unittest.TestCase):
             setattr(c.store, broken, getattr(Store, broken).__get__(c.store))
             self.assertTrue(c.call(PAID, {"body": {"q": 2}}).sent)       # other calls are not frozen
 
-    def test_a_call_with_no_reply_and_no_run_id_is_not_sent_again_in_the_same_call(self):
+    def test_a_call_with_no_reply_and_no_run_id_is_sent_again_once_then_given_up(self):
         tries = []
 
         def send(provider, endpoint, tool_input):
@@ -663,7 +660,7 @@ class SavedReplies(unittest.TestCase):
         c = client(send)
         with self.assertRaises(NoCall):
             c.call(PAID, {"body": {}})
-        self.assertEqual((len(tries), c.resent, c.budget.held), (1, 0, 0))
+        self.assertEqual((len(tries), c.resent, c.budget.held), (2, 1, 0))
 
     class LostReplies(FakeMonid):
         """Every send gets its run id and then loses its reply, `lost` times."""
